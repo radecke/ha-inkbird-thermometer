@@ -1,7 +1,5 @@
 start_cook:
   target:
-    device:
-      integration: inkbird_thermometer
     entity:
       integration: inkbird_thermometer
   fields:
@@ -68,7 +66,5 @@ start_cook:
           mode: box
 finish_cook:
   target:
-    device:
-      integration: inkbird_thermometer
     entity:
       integration: inkbird_thermometer

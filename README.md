@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/radecke/ha-inkbird-thermometer/main/custom_components/inkbird_thermometer/brand/dark_logo@2x.png">
+    <img alt="Inkbird Thermometer" src="https://raw.githubusercontent.com/radecke/ha-inkbird-thermometer/main/custom_components/inkbird_thermometer/brand/logo@2x.png" width="412">
+  </picture>
+</p>
+
 # Inkbird Thermometer for Home Assistant
 
 A Home Assistant custom integration for the **Inkbird INT-11I-B** Bluetooth meat thermometer (and, untested, the INT-11I-B-P and ISVT-11-B, see [Supported devices](#supported-devices)).
