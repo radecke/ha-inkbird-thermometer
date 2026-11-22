@@ -1,0 +1,352 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "description": "Choose a thermometer to set up",
+        "data": {
+          "address": "Device"
+        }
+      },
+      "bluetooth_confirm": {
+        "description": "Do you want to set up {name}?"
+      }
+    },
+    "abort": {
+      "already_configured": "[%key:common::config_flow::abort::already_configured_device%]",
+      "already_in_progress": "[%key:common::config_flow::abort::already_in_progress%]",
+      "no_devices_found": "No thermometer found. Make sure it is switched on and in range, then try again.",
+      "not_supported": "Device not supported"
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "connected": {
+        "name": "Connected"
+      },
+      "probe_connected": {
+        "name": "Probe connected"
+      },
+      "probe_charging": {
+        "name": "Probe charging"
+      },
+      "station_charging": {
+        "name": "Station charging"
+      },
+      "target_reached": {
+        "name": "Target reached"
+      },
+      "too_cold": {
+        "name": "Too cold"
+      },
+      "over_temperature": {
+        "name": "Over-temperature"
+      },
+      "pre_alarm_active": {
+        "name": "Pre-alarm active"
+      },
+      "probe_battery_alarm": {
+        "name": "Probe battery alarm"
+      },
+      "timer_alarm": {
+        "name": "Timer alarm"
+      },
+      "timer_running": {
+        "name": "Timer running"
+      }
+    },
+    "button": {
+      "clear_target": {
+        "name": "Clear target"
+      },
+      "start_countdown": {
+        "name": "Start countdown"
+      },
+      "start_count_up": {
+        "name": "Start count-up"
+      },
+      "reset_timer": {
+        "name": "Reset timer"
+      },
+      "mute_alarm": {
+        "name": "Mute alarm"
+      }
+    },
+    "event": {
+      "alarm": {
+        "name": "Alarm",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "target_reached": "Target reached",
+              "too_cold": "Too cold",
+              "pre_alarm": "Pre-alarm",
+              "over_temperature": "Over-temperature",
+              "timer_done": "Timer done",
+              "probe_battery_low": "Probe battery low",
+              "stall": "Stall"
+            }
+          }
+        }
+      }
+    },
+    "number": {
+      "target_temperature": {
+        "name": "Target temperature"
+      },
+      "low_temperature": {
+        "name": "Lower limit"
+      },
+      "timer_duration": {
+        "name": "Timer duration"
+      },
+      "calibration": {
+        "name": "Calibration"
+      },
+      "oven_temperature": {
+        "name": "Oven temperature"
+      }
+    },
+    "select": {
+      "alarm_mode": {
+        "name": "Alarm mode",
+        "state": {
+          "off": "Off",
+          "target": "Target",
+          "range": "Range",
+          "low": "Lower limit only"
+        }
+      },
+      "pre_alarm": {
+        "name": "Pre-alarm",
+        "state": {
+          "off": "Off",
+          "5": "5 °C",
+          "10": "10 °C",
+          "20": "20 °C",
+          "30": "30 °C"
+        }
+      },
+      "display_unit": {
+        "name": "Display unit",
+        "state": {
+          "celsius": "°C",
+          "fahrenheit": "°F"
+        }
+      },
+      "display_off_time": {
+        "name": "Display off after",
+        "state": {
+          "5": "5 s",
+          "10": "10 s",
+          "30": "30 s",
+          "60": "60 s",
+          "90": "90 s",
+          "120": "120 s"
+        }
+      }
+    },
+    "sensor": {
+      "temperature": {
+        "name": "Temperature"
+      },
+      "probe_battery": {
+        "name": "Probe battery"
+      },
+      "station_battery": {
+        "name": "Station battery"
+      },
+      "timer_end": {
+        "name": "Timer end"
+      },
+      "probe_signal": {
+        "name": "Probe signal"
+      },
+      "cook_progress": {
+        "name": "Cook progress"
+      },
+      "cook_finish": {
+        "name": "Estimated finish"
+      },
+      "cook_eta": {
+        "name": "Cook ETA",
+        "state": {
+          "estimating": "Estimating",
+          "estimate": "Estimate",
+          "stall": "Stall",
+          "done": "Done"
+        },
+        "state_attributes": {
+          "method": {
+            "name": "Method",
+            "state": {
+              "line": "Straight line",
+              "newton": "Oven (Newton)"
+            }
+          },
+          "reached_at": {
+            "name": "Goal reached at"
+          }
+        }
+      },
+      "cook_start": {
+        "name": "Cook start"
+      },
+      "cook_food": {
+        "name": "Food",
+        "state": {
+          "veal_steak": "Veal steaks",
+          "beef": "Beef",
+          "chicken": "Chicken",
+          "lamb": "Lamb",
+          "hamburger": "Hamburger",
+          "pork": "Pork",
+          "fish": "Fish",
+          "turkey": "Turkey",
+          "steak": "Steaks",
+          "beef_brisket": "Beef brisket",
+          "ground_meat": "Ground meat",
+          "poultry": "Poultry meat",
+          "poultry_mince": "Poultry mince",
+          "pork_shoulder": "Pork shoulder",
+          "ribs": "Ribs",
+          "bbq_ribs": "BBQ ribs",
+          "salmon": "Salmon",
+          "halibut": "Halibut",
+          "shrimp": "Shrimp",
+          "lobster": "Lobster",
+          "shellfish": "Shellfish",
+          "scallops": "Scallops",
+          "sausage": "Sausage",
+          "fresh_ham": "Fresh hams",
+          "roast": "Roasts",
+          "venison": "Venison chops",
+          "custom": "Custom"
+        }
+      },
+      "cook_doneness": {
+        "name": "Doneness",
+        "state": {
+          "blue_rare": "Blue rare",
+          "rare": "Rare",
+          "medium_rare": "Medium rare",
+          "medium": "Medium",
+          "medium_well": "Medium well",
+          "well_done": "Well done"
+        }
+      }
+    },
+    "switch": {
+      "sound": {
+        "name": "Sound"
+      }
+    },
+    "text": {
+      "device_name": {
+        "name": "Device name"
+      }
+    }
+  },
+  "exceptions": {
+    "not_connected": {
+      "message": "The thermometer is not connected."
+    },
+    "write_failed": {
+      "message": "Failed to send to the thermometer: {error}"
+    },
+    "no_response": {
+      "message": "The thermometer did not answer."
+    },
+    "auth_rejected": {
+      "message": "The thermometer rejected the authentication."
+    },
+    "device_error": {
+      "message": "The thermometer reported error {code}."
+    },
+    "target_required": {
+      "message": "This alarm mode needs a target temperature."
+    },
+    "low_required": {
+      "message": "This alarm mode needs a lower limit."
+    },
+    "low_not_below_target": {
+      "message": "The lower limit must be below the target."
+    },
+    "out_of_range": {
+      "message": "The value is out of the device's range."
+    },
+    "name_too_long": {
+      "message": "The name must have 1 to {max} bytes in UTF-8 (umlauts count twice)."
+    },
+    "no_target_device": {
+      "message": "No loaded Inkbird thermometer selected."
+    },
+    "doneness_not_available": {
+      "message": "This food has no preset for this doneness."
+    },
+    "no_session": {
+      "message": "No cooking session is running."
+    },
+    "oven_out_of_range": {
+      "message": "The oven temperature must be between {min} and {max}; {clear} (the minimum) clears it."
+    }
+  },
+  "selector": {
+    "cook_mode": {
+      "options": {
+        "target": "Target",
+        "range": "Range",
+        "low": "Lower limit only"
+      }
+    },
+    "pre_alarm": {
+      "options": {
+        "off": "Off",
+        "5": "5 °C",
+        "10": "10 °C",
+        "20": "20 °C",
+        "30": "30 °C"
+      }
+    }
+  },
+  "services": {
+    "start_cook": {
+      "name": "Start cooking",
+      "description": "Sets the probe's alarm on the thermometer: a target, a range or a lower limit, with pre-alarm, food and doneness like the Inkbird app.",
+      "fields": {
+        "target": {
+          "name": "Target",
+          "description": "Target (upper) temperature in °C. Required for the modes target and range. The device works in whole °F."
+        },
+        "low": {
+          "name": "Lower limit",
+          "description": "Lower temperature in °C. Required for the modes range and lower limit only."
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "Alarm mode. Default: range if target and lower limit are given, lower limit only if only the lower limit is given, else target."
+        },
+        "pre_alarm": {
+          "name": "Pre-alarm",
+          "description": "Alarm this many °C before the target. Default: off."
+        },
+        "food_index": {
+          "name": "Food",
+          "description": "Food index of the Inkbird app (0 veal steaks, 1 beef, 2 chicken, … 25 venison chops, 26 custom, … 30 beef ribs). For 0–25 without a target the app's temperature for the doneness is used, sent in exact °F. Default: 26 (custom)."
+        },
+        "doneness": {
+          "name": "Doneness",
+          "description": "Doneness index of the Inkbird app: 0 blue rare, 1 rare, 2 medium rare, 3 medium, 4 medium well, 5 well done. Default: the food's default (5), 0 for custom."
+        },
+        "oven_temperature": {
+          "name": "Oven temperature",
+          "description": "Oven (chamber) temperature in °C, optional. With it, the estimated finish follows Newton's law of heating once the rise slows down (more accurate for long cooks). Not sent to the thermometer."
+        }
+      }
+    },
+    "finish_cook": {
+      "name": "Finish cooking",
+      "description": "Removes the probe's target and alarm on the thermometer."
+    }
+  }
+}

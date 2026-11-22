@@ -1,0 +1,114 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "target_reached": {
+        "default": "mdi:thermometer-check"
+      },
+      "too_cold": {
+        "default": "mdi:thermometer-low"
+      },
+      "over_temperature": {
+        "default": "mdi:thermometer-high"
+      },
+      "pre_alarm_active": {
+        "default": "mdi:thermometer-alert"
+      },
+      "probe_battery_alarm": {
+        "default": "mdi:battery-alert"
+      },
+      "timer_alarm": {
+        "default": "mdi:timer-alert"
+      },
+      "timer_running": {
+        "default": "mdi:timer-sand"
+      }
+    },
+    "button": {
+      "clear_target": {
+        "default": "mdi:target-variant"
+      },
+      "start_countdown": {
+        "default": "mdi:timer-play"
+      },
+      "start_count_up": {
+        "default": "mdi:timer-plus"
+      },
+      "reset_timer": {
+        "default": "mdi:timer-off"
+      },
+      "mute_alarm": {
+        "default": "mdi:bell-off"
+      }
+    },
+    "event": {
+      "alarm": {
+        "default": "mdi:bell-ring"
+      }
+    },
+    "number": {
+      "target_temperature": {
+        "default": "mdi:thermometer-alert"
+      },
+      "low_temperature": {
+        "default": "mdi:thermometer-low"
+      },
+      "timer_duration": {
+        "default": "mdi:timer-cog"
+      },
+      "calibration": {
+        "default": "mdi:tune-vertical"
+      },
+      "oven_temperature": {
+        "default": "mdi:thermometer-lines"
+      }
+    },
+    "select": {
+      "alarm_mode": {
+        "default": "mdi:bell-cog"
+      },
+      "pre_alarm": {
+        "default": "mdi:bell-badge"
+      },
+      "display_unit": {
+        "default": "mdi:temperature-celsius"
+      },
+      "display_off_time": {
+        "default": "mdi:monitor-off"
+      }
+    },
+    "sensor": {
+      "timer_end": {
+        "default": "mdi:timer"
+      },
+      "cook_eta": {
+        "default": "mdi:timer-sand",
+        "state": {
+          "stall": "mdi:pause-circle-outline",
+          "done": "mdi:check-circle-outline",
+          "estimating": "mdi:timer-sand"
+        }
+      }
+    },
+    "switch": {
+      "sound": {
+        "default": "mdi:volume-high",
+        "state": {
+          "off": "mdi:volume-off"
+        }
+      }
+    },
+    "text": {
+      "device_name": {
+        "default": "mdi:rename"
+      }
+    }
+  },
+  "services": {
+    "start_cook": {
+      "service": "mdi:pot-steam"
+    },
+    "finish_cook": {
+      "service": "mdi:stop-circle"
+    }
+  }
+}

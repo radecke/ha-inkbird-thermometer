@@ -1,0 +1,240 @@
+"""Sensors for the Inkbird INT-11I-B."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorEntityDescription,
+    SensorStateClass,
+)
+from homeassistant.const import (
+    PERCENTAGE,
+    SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+    EntityCategory,
+    UnitOfTemperature,
+)
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.util import dt as dt_util
+
+from . import presets
+from .coordinator import InkbirdConfigEntry, InkbirdCoordinator, InkbirdData
+from .entity import InkbirdEntity
+from .protocol import BIT_TIMER_RUNNING, status_bit
+from .session import ETA_ESTIMATE, ETA_STATES
+
+PARALLEL_UPDATES = 0
+
+
+@dataclass(frozen=True, kw_only=True)
+class InkbirdSensorEntityDescription(SensorEntityDescription):
+    """Sensor description with a value extractor."""
+
+    value_fn: Callable[[InkbirdData], float | int | datetime | None]
+
+
+def _timer_end(data: InkbirdData) -> datetime | None:
+    """End of a running countdown (device clock = unix time, synced)."""
+    timer = data.timer
+    if timer is None or not timer.countdown or not timer.end:
+        return None
+    if data.status is not None and not status_bit(data.status, BIT_TIMER_RUNNING):
+        return None
+    return dt_util.utc_from_timestamp(timer.end)
+
+
+SENSORS: tuple[InkbirdSensorEntityDescription, ...] = (
+    InkbirdSensorEntityDescription(
+        key="temperature",
+        translation_key="temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        value_fn=lambda d: d.temperature,
+    ),
+    InkbirdSensorEntityDescription(
+        key="probe_battery",
+        translation_key="probe_battery",
+        device_class=SensorDeviceClass.BATTERY,
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda d: d.probe_battery,
+    ),
+    InkbirdSensorEntityDescription(
+        key="station_battery",
+        translation_key="station_battery",
+        device_class=SensorDeviceClass.BATTERY,
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda d: d.station_battery,
+    ),
+    InkbirdSensorEntityDescription(
+        key="timer_end",
+        translation_key="timer_end",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=_timer_end,
+    ),
+    InkbirdSensorEntityDescription(
+        key="probe_signal",
+        translation_key="probe_signal",
+        device_class=SensorDeviceClass.SIGNAL_STRENGTH,
+        native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        # Read once per connection (0x15 device info).
+        value_fn=lambda d: d.probe_rssi,
+    ),
+)
+
+
+@dataclass(frozen=True, kw_only=True)
+class InkbirdSessionSensorEntityDescription(SensorEntityDescription):
+    """Cooking session sensor: value from the coordinator's session."""
+
+    value_fn: Callable[[InkbirdCoordinator], float | str | datetime | None]
+    # False: available while disconnected (the session outlives the link).
+    needs_connection: bool = True
+
+
+def _session_food(coordinator: InkbirdCoordinator) -> str | None:
+    session = coordinator.session
+    if session is None or session.food_index is None:
+        return None
+    return presets.FOOD_KEYS[session.food_index]
+
+
+def _session_doneness(coordinator: InkbirdCoordinator) -> str | None:
+    """Doneness, only for foods where the app offers a choice."""
+    session = coordinator.session
+    if (
+        session is None
+        or session.food_index is None
+        or session.doneness_index is None
+        or not presets.has_doneness_choice(session.food_index)
+    ):
+        return None
+    return presets.DONENESS_KEYS[session.doneness_index]
+
+
+def _eta_state(coordinator: InkbirdCoordinator) -> str | None:
+    eta = coordinator.session_eta
+    return None if eta is None else eta[0]
+
+
+SESSION_SENSORS: tuple[InkbirdSessionSensorEntityDescription, ...] = (
+    InkbirdSessionSensorEntityDescription(
+        key="cook_progress",
+        translation_key="cook_progress",
+        native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=0,
+        value_fn=lambda c: c.session_progress,
+    ),
+    InkbirdSessionSensorEntityDescription(
+        key="cook_finish",
+        translation_key="cook_finish",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda c: c.session_finish,
+    ),
+    InkbirdSessionSensorEntityDescription(
+        key="cook_eta",
+        translation_key="cook_eta",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(ETA_STATES),
+        value_fn=_eta_state,
+        # State from the session: ``done`` survives a disconnect.
+        needs_connection=False,
+    ),
+    InkbirdSessionSensorEntityDescription(
+        key="cook_start",
+        translation_key="cook_start",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda c: c.session.started if c.session else None,
+        needs_connection=False,
+    ),
+    InkbirdSessionSensorEntityDescription(
+        key="cook_food",
+        translation_key="cook_food",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(presets.FOOD_KEYS),
+        value_fn=_session_food,
+        needs_connection=False,
+    ),
+    InkbirdSessionSensorEntityDescription(
+        key="cook_doneness",
+        translation_key="cook_doneness",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(presets.DONENESS_KEYS),
+        value_fn=_session_doneness,
+        needs_connection=False,
+    ),
+)
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: InkbirdConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    """Set up the sensors."""
+    coordinator = entry.runtime_data
+    async_add_entities(
+        [
+            *(InkbirdSensor(coordinator, description) for description in SENSORS),
+            *(
+                InkbirdSessionSensor(coordinator, description)
+                for description in SESSION_SENSORS
+            ),
+        ]
+    )
+
+
+class InkbirdSensor(InkbirdEntity, SensorEntity):
+    """Value pushed by the thermometer."""
+
+    entity_description: InkbirdSensorEntityDescription
+
+    @property
+    def native_value(self) -> float | int | datetime | None:
+        """Return the latest value."""
+        return self.entity_description.value_fn(self.coordinator.data)
+
+
+class InkbirdSessionSensor(InkbirdEntity, SensorEntity):
+    """Value of the cooking session."""
+
+    entity_description: InkbirdSessionSensorEntityDescription
+
+    @property
+    def available(self) -> bool:
+        """Session values stay available while the thermometer is off."""
+        return not self.entity_description.needs_connection or super().available
+
+    @property
+    def native_value(self) -> float | str | datetime | None:
+        """Return the session value."""
+        return self.entity_description.value_fn(self.coordinator)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """cook_eta: the method (line / newton) while there is an estimate,
+        and ``reached_at`` (ISO time) once the goal was reached."""
+        if self.entity_description.key != "cook_eta":
+            return None
+        attributes: dict[str, Any] = {}
+        eta = self.coordinator.session_eta
+        if eta is not None and eta[0] == ETA_ESTIMATE:
+            attributes["method"] = eta[2]
+        session = self.coordinator.session
+        if session is not None and session.reached_at is not None:
+            attributes["reached_at"] = session.reached_at.isoformat()
+        return attributes or None

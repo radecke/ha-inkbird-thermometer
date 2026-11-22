@@ -1,0 +1,74 @@
+start_cook:
+  target:
+    device:
+      integration: inkbird_thermometer
+    entity:
+      integration: inkbird_thermometer
+  fields:
+    target:
+      example: 57
+      selector:
+        number:
+          min: 0
+          max: 150
+          step: 1
+          unit_of_measurement: "°C"
+          mode: box
+    low:
+      example: 50
+      selector:
+        number:
+          min: 0
+          max: 150
+          step: 1
+          unit_of_measurement: "°C"
+          mode: box
+    mode:
+      selector:
+        select:
+          translation_key: cook_mode
+          options:
+            - target
+            - range
+            - low
+    pre_alarm:
+      default: "off"
+      selector:
+        select:
+          translation_key: pre_alarm
+          options:
+            - "off"
+            - "5"
+            - "10"
+            - "20"
+            - "30"
+    food_index:
+      default: 26
+      selector:
+        number:
+          min: 0
+          max: 30
+          step: 1
+          mode: box
+    doneness:
+      selector:
+        number:
+          min: 0
+          max: 5
+          step: 1
+          mode: box
+    oven_temperature:
+      example: 120
+      selector:
+        number:
+          min: 30
+          max: 300
+          step: 1
+          unit_of_measurement: "°C"
+          mode: box
+finish_cook:
+  target:
+    device:
+      integration: inkbird_thermometer
+    entity:
+      integration: inkbird_thermometer

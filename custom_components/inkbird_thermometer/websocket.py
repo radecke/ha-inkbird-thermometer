@@ -1,0 +1,94 @@
+"""Websocket API for the cook card."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import voluptuous as vol
+
+from homeassistant.components import websocket_api
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+from . import presets
+from .const import DOMAIN
+from .coordinator import InkbirdConfigEntry
+
+
+@callback
+def async_register_websocket(hass: HomeAssistant) -> None:
+    """Register the commands (once, from async_setup)."""
+    websocket_api.async_register_command(hass, ws_presets)
+    websocket_api.async_register_command(hass, ws_session)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/presets"})
+@callback
+def ws_presets(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """The app's food/doneness table (German and English names, deg C/F)."""
+    connection.send_result(msg["id"], presets.as_dict())
+
+
+@callback
+def _resolve_entry(
+    hass: HomeAssistant, msg: dict[str, Any]
+) -> InkbirdConfigEntry | None:
+    """Loaded entry for a device_id / entity_id (or the only one)."""
+    entries = hass.config_entries.async_loaded_entries(DOMAIN)
+    device_id = msg.get("device_id")
+    if entity_id := msg.get("entity_id"):
+        entity = er.async_get(hass).async_get(entity_id)
+        if entity is None:
+            return None
+        entries = [e for e in entries if e.entry_id == entity.config_entry_id]
+    if device_id:
+        device = dr.async_get(hass).async_get(device_id)
+        if device is None:
+            return None
+        # HA 2026.11+ has a single config_entry_id (config_entries is
+        # deprecated there, except on restored composite devices); older
+        # versions only have config_entries.
+        entry_id = getattr(device, "config_entry_id", None)
+        if entry_id is None or getattr(device, "is_composite_device", False):
+            device_entries = set(device.config_entries)
+        else:
+            device_entries = {entry_id}
+        entries = [e for e in entries if e.entry_id in device_entries]
+    elif not entity_id and len(entries) != 1:
+        return None
+    return entries[0] if entries else None
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/session",
+        vol.Optional("device_id"): str,
+        vol.Optional("entity_id"): str,
+    }
+)
+@callback
+def ws_session(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """The running cooking session (None when nothing cooks)."""
+    if (entry := _resolve_entry(hass, msg)) is None:
+        connection.send_error(
+            msg["id"],
+            websocket_api.ERR_NOT_FOUND,
+            "No loaded Inkbird thermometer matches; pass device_id or entity_id",
+        )
+        return
+    session = entry.runtime_data.session
+    connection.send_result(
+        msg["id"],
+        {
+            "entry_id": entry.entry_id,
+            "session": None if session is None else session.as_dict(),
+        },
+    )
