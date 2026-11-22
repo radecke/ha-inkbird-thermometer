@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 import itertools
 import math
+import statistics
 from typing import Any, NamedTuple
 
 from homeassistant.util import dt as dt_util
@@ -23,12 +24,52 @@ from .protocol import MODE_HIGH, MODE_LOW, MODE_RANGE
 ETA_WINDOW = 300.0
 # At least this much data (seconds between first and last reading in the
 # window) and this many readings, else no estimate.
-ETA_MIN_SPAN = 120.0
+ETA_MIN_SPAN = 60.0
 ETA_MIN_POINTS = 3
 # No estimate until the probe is this many deg C above the start
 # temperature: the first minutes (probe settling in the food) say little.
 # Decided on the per-minute curve (rise_index), live and after a restart.
 ETA_MIN_RISE = 6.0
+# Probe settling: after a step (probe put into hot food, 22 -> 35 deg C in
+# a minute, at the start or after flat minutes) the reading approaches its
+# level exponentially (time constant 40-60 s), and that tail would read as
+# a rise. The ETA rate (and the peak rate) start at the end of the first
+# minute at or after the rise where the per-minute increase has stopped
+# shrinking and is no step (settled_index): in SETTLE_CHECKS minutes in a
+# row each increase between SETTLE_RATIO and SETTLE_STEP times the one
+# before; a flat or falling minute before the rise never counts. A step's
+# tail shrinks to 0.22-0.37 a minute (tau 40-60 s); a steady rise keeps
+# its increase, real minutes scatter (live water test 2026-11-22: 2.32 /
+# 1.86 / 2.28 / 1.59 / 2.0 deg C). Chosen with the simulations in
+# tests/test_forecast_update.py: 0.6 with two checks keeps a tail out
+# (first estimates within 6 % noise-free, flat probe with reading noise:
+# no estimate), one check or 0.5 let the tail of a slow rise in (10-22 %);
+# 2.5 stops a jump after flat minutes (increase from about 0 to 7-13) and
+# lets a +-40 % rise through (at most 1.4 / 0.6 = 2.33). A +-30 % rise
+# settles within 2 minutes, +-40 % usually. SETTLE_ROUNDING: tolerance
+# (deg C/min) for the stored curve's 0.1 deg C rounding. At the latest
+# SETTLE_MAX_MINUTES after the rise.
+SETTLE_RATIO = 0.6
+SETTLE_STEP = 2.5
+SETTLE_ROUNDING = 0.1
+SETTLE_LEVEL = 0.6
+SETTLE_CHECKS = 2
+SETTLE_MAX_MINUTES = 10
+# Rise on readings (0.5.0b4): RISE_READINGS readings in a row at or above
+# the threshold (max(start, lowest minute mean so far) + ETA_MIN_RISE), so
+# one noisy reading does not count. Fast path: a steady rise without a
+# step counts as settled at that point (steady_rise); a partial minute
+# counts in it from STEADY_PARTIAL_S seconds of readings.
+RISE_READINGS = 2
+STEADY_PARTIAL_S = 20.0
+# steady_rise: the top increase (the first at STEADY_TOP of the largest)
+# and every one after it at least STEADY_KEEP of the largest (review
+# 2026-11-22: neighbour ratios let tails with tau >= 70 s through; 0.75 of
+# the peak, validated over tau 40-100 s, step sizes and ramps).
+STEADY_TOP = 0.9
+STEADY_KEEP = 0.75
+# Unrounded minute means stored while the settling is pending.
+SETTLE_KEEP = SETTLE_MAX_MINUTES + 5
 # No new estimate when the newest reading is older than this (seconds):
 # thermometer off or out of range, the last rate says nothing any more.
 ETA_STALE_AFTER = 300.0
@@ -38,10 +79,22 @@ ETA_MAX_REMAINING = 86400.0
 # and method) for up to this many seconds while no new one can be
 # computed; only then the state goes back to estimating.
 ETA_HOLD = 1800.0
-# After a drop of more than STALL_MAX_DROP in the readings (probe pulled or
+# After a drop of more than ETA_PULL_DROP in the readings (probe pulled or
 # re-seated) the rate ignores the readings up to the drop's lowest point
 # plus this many seconds (rebound) and needs a full ETA_WINDOW after that.
 ETA_DROP_SETTLE = 420.0
+# A pulled probe (drops): a drop of more than STALL_MAX_DROP that rebounds
+# (half its depth back within PULL_REBOUND_S of its low) or goes deeper
+# than ETA_PULL_DROP; while the readings stay below the level before it, it
+# counts as one. A shallow dip coming back slowly is none (0.5.0b5: a live
+# water test with the stove turned down dipped 3.3 deg C in 35 s; taken
+# for a pull, the rate was ignored for 12 minutes and an old finish held).
+ETA_PULL_DROP = 5.0
+PULL_REBOUND_S = 60.0
+# A shallow dip still below the level this long after its low is a pull too
+# (the stove-down dip was back in 47 s).
+PULL_BACK_S = 120.0
+PULL_REBOUND_FRACTION = 0.5
 # Readings kept in memory (seconds): the window and enough before it to
 # see the high before a drop.
 ETA_READINGS_KEEP = 1800.0
@@ -51,9 +104,92 @@ ETA_ESTIMATING = "estimating"
 ETA_ESTIMATE = "estimate"
 ETA_STALL = "stall"
 ETA_DONE = "done"
-ETA_STATES = (ETA_ESTIMATING, ETA_ESTIMATE, ETA_STALL, ETA_DONE)
+# The curve model's asymptote lies so close to the goal (or below it) that
+# no time to it means anything: "the goal may not be reached".
+ETA_UNREACHABLE = "unreachable"
+ETA_STATES = (ETA_ESTIMATING, ETA_ESTIMATE, ETA_STALL, ETA_DONE, ETA_UNREACHABLE)
 METHOD_LINE = "line"
 METHOD_NEWTON = "newton"
+METHOD_CURVE = "curve"
+METHODS = (METHOD_LINE, METHOD_NEWTON, METHOD_CURVE)
+
+# Curve model without an oven temperature (method ``curve``): the per-minute
+# curve since the settling (rate_from) is fitted with Newton's law,
+# T = A - (A - T0) * e^(-t / tau), the asymptote A free (fit_asymptote).
+# Used only when all guards hold (curve_model, eta_state):
+# - at least CURVE_FIT_MIN_MINUTES curve points since the settling, in each
+#   of the CURVE_FIT_STABLE fits (the water test's A jumped
+#   270 -> 135 -> 108 -> 79 -> 86 with 5-9 points, then held 95-112);
+# - those fits agree on the time from the newest point to the goal (their
+#   spread at most CURVE_FIT_TOLERANCE of the shortest): A and tau trade
+#   off, so the time is what has to be stable (water test: within 5 %
+#   from 10 points on, while A still moved 95-111);
+# - CURVE_FIT_MARGIN <= A - goal and A <= CURVE_FIT_MAX_C in every fit (no
+#   curvature: the best A runs to the cap, no fit);
+# - the remaining time is at least the straight line's (the line's time is
+#   the floor: it only lengthens it), no stall (after one: only the curve
+#   after its end), and no oven temperature given (Newton takes precedence).
+# At most CURVE_FIT_POINTS points (evenly thinned) per fit: once a curve
+# minute, three fits, a few thousand evaluations.
+CURVE_FIT_MIN_MINUTES = 6
+CURVE_FIT_STABLE = 3
+CURVE_FIT_TOLERANCE = 0.2
+CURVE_FIT_MARGIN = 1.0
+CURVE_FIT_MAX_C = 300.0
+CURVE_FIT_POINTS = 120
+# Review 2026-11-22 (flicker, early swings, stall): the stability fits leave
+# out the newest 0 / CURVE_FIT_GAP / 2 x CURVE_FIT_GAP minutes (fits a
+# minute apart hardly differ); the fitted span at least CURVE_FIT_SPAN_TAU
+# of tau; hysteresis: curve from the CURVE_FIT_ENTER-th passing minute in a
+# row, kept until the guards fail CURVE_FIT_HOLD minutes in a row. After a
+# stall only the curve after its end counts.
+CURVE_FIT_GAP = 3
+CURVE_FIT_SPAN_TAU = 0.15
+CURVE_FIT_ENTER = 2
+CURVE_FIT_HOLD = 3
+# 0.5.0b5 (live water test 2026-11-22, goal 70, A drifting 79 -> 71 deg C):
+# - the stability (fits agree) is needed to switch to the curve model, not
+#   to stay on it: near the goal the time is so sensitive to A that the
+#   fits never agree on it, and the method flickered line <-> curve;
+# - the goal near the asymptote: the time's sensitivity to A, the relative
+#   change of the time to the goal when A is lower by its error (how much
+#   the fits disagree, see CURVE_SPREAD_MINUTES; asymptote_sensitivity).
+#   From CURVE_UNREACHABLE_ENTER (the time changes by a third) the state is
+#   ``unreachable``; back below CURVE_UNREACHABLE_LEAVE (heat turned up: A
+#   clearly above the goal). Entered also from the line when the three fits
+#   agree on A within CURVE_NEAR_SPREAD deg C. A at or below the goal:
+#   always ``unreachable`` (reason ``level``).
+CURVE_UNREACHABLE_ENTER = 0.33
+CURVE_UNREACHABLE_LEAVE = 0.15
+CURVE_NEAR_SPREAD = 1.5
+# 0.5.0b5 review: the A error the sensitivity is taken for is how much the
+# fits actually disagree - the median spread of the last
+# CURVE_SPREAD_MINUTES curve minutes (the median: reading noise makes
+# single minutes disagree), at least CURVE_SPREAD_FLOOR deg C (a
+# fixed 0.5 made a steady sous-vide bath 0.5-1 deg C above the goal
+# "unreachable" while the water test, with A sinking 79 -> 71 deg C and the
+# fits 1-2 deg C apart, still ends in it).
+CURVE_SPREAD_MINUTES = 10
+CURVE_SPREAD_FLOOR = 0.1
+# ``unreachable`` only once the fit covers CURVE_UNREACHABLE_SPAN_TAU time
+# constants: before, A is uncertain for every cook (a sous-vide bath was
+# "unreachable" from minute 18); the line shows meanwhile.
+CURVE_UNREACHABLE_SPAN_TAU = 1.0
+# Once on the model: a new fit whose A jumps by more than CURVE_A_JUMP deg C
+# against the model is taken only from the CURVE_FIT_HOLD-th such minute in
+# a row (a pulled probe distorts a fit at once; heat turned up moves A for
+# good); while a drop of the readings is open, the model is kept as it is.
+CURVE_A_JUMP = 3.0
+CURVE_LINE_FLOOR_MAX = 1.5
+# Curve minutes left out of the model after a pull: up to its return near
+# the level before it plus this (rebound: 5 time constants of a re-seated
+# probe, 40-60 s).
+PULL_CURVE_SETTLE = 300.0
+# Reasons of ETA_UNREACHABLE (attribute ``reason``).
+REASON_LEVEL = "level"  # A at or below the goal
+REASON_LATE = "late"  # A above it, the time too uncertain
+CURVE_FIT_GRID = 48
+CURVE_FIT_STEPS = 40
 
 # Newton's law of heating (oven temperature known) once the rise slows
 # down: the 5-minute rate of the curve (NEWTON_RATE_WINDOW) below this
@@ -66,6 +202,12 @@ NEWTON_INFLECTION_MINUTES = 3
 # Per-minute curve of the whole cook: (seconds since the start, mean deg C).
 CURVE_INTERVAL = 60
 CURVE_MAX_POINTS = 1440  # 24 h; older points are dropped beyond that
+
+# Forecast curve (cook_eta attribute ``forecast``) while there is an
+# estimate: FORECAST_SEGMENTS + 1 points from the newest curve point to the
+# finish. Anchored on the per-minute curve and the minute-rounded finish, so
+# it changes at most once a minute (every change is a state write).
+FORECAST_SEGMENTS = 12
 
 # Stall (evaporative cooling plateau of large cuts), by food preset key.
 LARGE_FOODS = frozenset(
@@ -261,7 +403,9 @@ def _slope(
     return cov / var
 
 
-def rise_rate(readings: Sequence[tuple[float, float]]) -> float | None:
+def rise_rate(
+    readings: Sequence[tuple[float, float]], since: float | None = None
+) -> float | None:
     """Slope (deg C per second) of the readings in the ETA window.
 
     ``readings``: (unix seconds, deg C), oldest first. Ordinary least
@@ -269,7 +413,11 @@ def rise_rate(readings: Sequence[tuple[float, float]]) -> float | None:
     from the newest one); None with less than ETA_MIN_SPAN seconds or
     ETA_MIN_POINTS readings. Readings up to ETA_DROP_SETTLE seconds after
     the end of the last drop (drop_end) do not count, and after a drop the
-    remaining readings must span a full ETA_WINDOW.
+    remaining readings must span a full ETA_WINDOW. Readings before
+    ``since`` (the end of the probe's settling after the rise, see
+    rate_start) do not count either: a step while the probe settles
+    (22 -> 35 deg C in the first minute, then its tail) is no rate, and
+    ETA_MIN_SPAN / ETA_MIN_POINTS count from there.
     """
     end = drop_end(readings)
     if end is not None:
@@ -278,6 +426,8 @@ def rise_rate(readings: Sequence[tuple[float, float]]) -> float | None:
         # tail would make the first short windows too steep).
         if not readings or readings[-1][0] - readings[0][0] < ETA_WINDOW:
             return None
+    if since is not None:
+        readings = [(t, v) for t, v in readings if t >= since]
     return _slope(readings, ETA_WINDOW, ETA_MIN_SPAN)
 
 
@@ -287,19 +437,33 @@ def drop_end(readings: Sequence[tuple[float, float]]) -> float | None:
     return None if drop is None else drop[1]
 
 
-def last_drop(
-    readings: Sequence[tuple[float, float]],
-) -> tuple[float, float] | None:
-    """(start, end) times of the last drop in the readings, None without one.
+class Drop(NamedTuple):
+    """A drop of the readings (see drops)."""
 
-    A drop: a reading more than STALL_MAX_DROP below the highest reading
-    before it (probe pulled or re-seated); it starts at that highest
-    reading. Its end is its lowest reading before the probe rises again by
-    more than STALL_MAX_DROP (re-seated) or, still falling or out of the
-    food, the lowest reading so far. The search for a later drop starts
-    again at that end.
+    start: float  # time of the highest reading before it
+    low: float  # time of its lowest reading
+    # The probe was pulled (or re-seated); False: still open (the readings
+    # are below the level before it), also counted as a pull until decided.
+    pull: bool
+    # Time the readings were back near the level before it (None: not yet).
+    back: float | None
+
+
+def drops(readings: Sequence[tuple[float, float]]) -> list[Drop]:
+    """Drops of the readings that are or may be a pulled probe.
+
+    A drop starts when a reading is more than STALL_MAX_DROP below the
+    highest one before it; its low is the lowest reading until the probe
+    rises by more than STALL_MAX_DROP again (re-seated) or the readings are
+    back within STALL_MAX_DROP of the level before it. It is a pull when it
+    went deeper than ETA_PULL_DROP or rebounded (within PULL_REBOUND_S of
+    the low back by PULL_REBOUND_FRACTION of its depth); a shallow, slow dip that comes back without
+    a rebound (stove turned down, a live water test: 3.3 deg C, back in
+    about a minute) is none and not listed. One still below the level is
+    listed as open (``pull`` False, ``back`` None). The search for a later
+    drop starts again at the low.
     """
-    drop: tuple[float, float] | None = None
+    found: list[Drop] = []
     high, high_index = -math.inf, 0
     index, count = 0, len(readings)
     while index < count:
@@ -309,20 +473,50 @@ def last_drop(
                 high, high_index = v, index
             index += 1
             continue
+        level = high
         low_index, low = index, v
+        back: float | None = None
         index += 1
         while index < count:
-            v = readings[index][1]
-            if v > low + STALL_MAX_DROP:
+            t, v = readings[index]
+            if v > low + STALL_MAX_DROP or v >= level - STALL_MAX_DROP:
+                back = t
                 break
             if v <= low:
                 low_index, low = index, v
             index += 1
-        drop = (readings[high_index][0], readings[low_index][0])
-        # Start again at the end of the drop (re-seated: its rebound).
+        deep = level - low > ETA_PULL_DROP
+        start, low_t = readings[high_index][0], readings[low_index][0]
+        # Rebound: within PULL_REBOUND_S of the low the readings recover
+        # PULL_REBOUND_FRACTION of the depth (a re-seated probe: time
+        # constant 40-60 s; the stove turned down: 28 %).
+        soon = [
+            readings[k][1]
+            for k in range(low_index + 1, count)
+            if readings[k][0] <= low_t + PULL_REBOUND_S
+        ]
+        rebound = bool(soon) and max(soon) - low >= PULL_REBOUND_FRACTION * (
+            level - low
+        )
+        if back is None:
+            found.append(Drop(start, low_t, deep, None))
+        elif deep or rebound or back - low_t > PULL_BACK_S:
+            # Deep, rebounded, or below the level for long (moved, or out of
+            # the food in warm air): a pull.
+            found.append(Drop(start, low_t, True, back))
+        # Start again at the low (re-seated: its rebound).
         high, high_index = low, low_index
         index = low_index + 1
-    return drop
+    return found
+
+
+def last_drop(
+    readings: Sequence[tuple[float, float]],
+) -> tuple[float, float] | None:
+    """(start, end) times of the last drop in the readings that is or may be
+    a pull (see drops), None without one. Its end is its lowest reading."""
+    found = drops(readings)
+    return None if not found else (found[-1].start, found[-1].low)
 
 
 def curve_rate(curve: Sequence[tuple[float, float]]) -> float | None:
@@ -365,6 +559,124 @@ def rise_index(
     return None
 
 
+def settled_index(
+    curve: Sequence[tuple[float, float]],
+    start_temperature: float | None,
+    tolerance: float | None = None,
+) -> int | None:
+    """Index of the curve point whose minute ends the probe's settling
+    after the rise; None before.
+
+    The increase (deg C per minute, divided by the time between the curve
+    points) has stopped shrinking and is no step: in SETTLE_CHECKS minutes
+    in a row each increase lies between SETTLE_RATIO and SETTLE_STEP times
+    the one before it (``tolerance``: deg C per minute either way; None:
+    SETTLE_ROUNDING for a curve rounded to 0.1 deg C as stored, where a
+    0.15 deg C/min rise reads 0.1 / 0.2 / 0.1, else 0). A non-positive earlier increase counts as
+    stopped only from the rise minute on (a probe falling after the rise:
+    harmless, a negative rate gives no estimate); before the rise it is a
+    flat start, and the jump after it a step. A step's tail shrinks to
+    e^(-60/tau) = 0.22-0.37 a minute (tau 40-60 s), a steady rise keeps
+    its increase (real minutes usually scatter up to 30-40 %). Needs three
+    points before it; at the latest SETTLE_MAX_MINUTES (time) after the
+    rise.
+    """
+    first = rise_index(curve, start_temperature)
+    if first is None:
+        return None
+    if tolerance is None:
+        rounded = all(abs(v * 10 - round(v * 10)) < 1e-6 for _, v in curve)
+        tolerance = SETTLE_ROUNDING if rounded else 0.0
+
+    def increase(k: int) -> float:
+        (t0, v0), (t1, v1) = curve[k - 1], curve[k]
+        return (v1 - v0) * CURVE_INTERVAL / max(t1 - t0, CURVE_INTERVAL)
+
+    def stopped(k: int) -> bool:
+        now, before = increase(k), increase(k - 1)
+        if before <= 0:
+            return k - 1 >= first
+        return (
+            SETTLE_RATIO * before - tolerance <= now <= SETTLE_STEP * before + tolerance
+        )
+
+    def level(k: int) -> bool:
+        # The last SETTLE_CHECKS + 1 increases at a level: the smallest at
+        # least SETTLE_LEVEL of the largest (a slow tail, tau 70-100 s,
+        # passes the neighbour ratios but not this); a non-positive one is
+        # no rising tail.
+        incs = [increase(k - back) for back in range(SETTLE_CHECKS + 1)]
+        return min(incs) <= 0 or min(incs) >= SETTLE_LEVEL * max(incs) - tolerance
+
+    for k in range(max(first, SETTLE_CHECKS + 1), len(curve)):
+        if curve[k][0] - curve[first][0] >= SETTLE_MAX_MINUTES * CURVE_INTERVAL:
+            return k
+        if all(stopped(k - back) for back in range(SETTLE_CHECKS)) and level(k):
+            return k
+    return None
+
+
+def steady_rise(points: Sequence[tuple[float, float]], partial: bool = False) -> bool:
+    """True when ``points`` (time, deg C: the start, the minute means and the
+    current partial minute, each at its mean time) rise without a step.
+
+    A step (probe put into hot food) is followed by a tail whose increase
+    shrinks (to 0.22-0.37 a minute at tau 40-60 s, slower for a bigger
+    tau); a lag (cold food, the heat only arriving) accelerates into a
+    steady rise. With the increases per minute of time between the points:
+    the top is the first increase at STEADY_TOP of the largest; at least
+    SETTLE_CHECKS increases follow it, and none of them (nor the top) is
+    below STEADY_KEEP of the largest - measured against the largest, not
+    the neighbour, so a slow tail cannot pass step by step. The newest
+    SETTLE_CHECKS also lie between SETTLE_RATIO and SETTLE_STEP times the
+    one before. Before the top anything goes (the lag). ``partial``: the
+    last point is the current minute so far; it does not count for the
+    largest (its mean time is off by a few seconds, which inflates it).
+    """
+    increases = [
+        (v1 - v0) * CURVE_INTERVAL / (t1 - t0)
+        for (t0, v0), (t1, v1) in itertools.pairwise(points)
+        if t1 > t0
+    ]
+    if len(increases) <= SETTLE_CHECKS:
+        return False
+    largest = max(increases[:-1] if partial else increases)
+    if largest <= 0:
+        return False
+    top = next(i for i, inc in enumerate(increases) if inc >= STEADY_TOP * largest)
+    newest = increases[-SETTLE_CHECKS - 1 :]
+    return (
+        top <= len(increases) - SETTLE_CHECKS - 1
+        and min(increases[top:]) >= STEADY_KEEP * largest
+        and all(
+            SETTLE_RATIO * a <= b <= SETTLE_STEP * a
+            for a, b in itertools.pairwise(newest)
+        )
+    )
+
+
+def rate_start(
+    session: CookSession, curve: Sequence[tuple[float, float]]
+) -> float | None:
+    """Time (unix s) the ETA rate counts readings from: the end of the
+    settling minute (settled_index), None before. A step at or after the
+    rise and its settling tail never enter the fit."""
+    index = settled_index(curve, session.start_temperature)
+    if index is None:
+        return None
+    return session.started.timestamp() + curve[index][0] + CURVE_INTERVAL
+
+
+def _first_from(
+    curve: Sequence[tuple[float, float]], started: float, since: float
+) -> int | None:
+    """Index of the first curve point at or after ``since``."""
+    return next(
+        (i for i, (offset, _) in enumerate(curve) if started + offset >= since),
+        None,
+    )
+
+
 def _drop_indices(curve: Sequence[tuple[float, float]]) -> list[int]:
     """Indices of the points after a drop of more than STALL_MAX_DROP."""
     return [
@@ -390,7 +702,9 @@ def _touches_block(
 
 
 def peak_rate(
-    curve: Sequence[tuple[float, float]], start_temperature: float | None
+    curve: Sequence[tuple[float, float]],
+    start_temperature: float | None,
+    first: int | None = None,
 ) -> Peak | None:
     """Highest 10-minute slope of the curve after the rise (see rise_index).
 
@@ -400,9 +714,12 @@ def peak_rate(
     are ignored. Windows that touch a drop of more than STALL_MAX_DROP or
     the STALL_RATE_WINDOW seconds after it (probe pulled and re-seated,
     rebound) are skipped too. None while no window has enough data.
+    ``first``: start index instead of the rise (the tracker passes the
+    first point after the probe's settling, where the ETA rate starts).
     """
-    first = rise_index(curve, start_temperature)
     if first is None:
+        first = rise_index(curve, start_temperature)
+    if first is None or first >= len(curve):
         return None
     part = curve[first:]
     blocks = _drop_blocks(part)
@@ -578,6 +895,7 @@ def newton_inflection(
     curve: Sequence[tuple[float, float]],
     start_temperature: float | None,
     peak: Peak | None,
+    first: int | None = None,
 ) -> bool:
     """True when the cook is past the inflection point (Newton model).
 
@@ -585,9 +903,10 @@ def newton_inflection(
     the last NEWTON_INFLECTION_MINUTES points, is below
     NEWTON_INFLECTION_FRACTION of the peak rate. Windows that start before
     the rise or touch a drop of more than STALL_MAX_DROP and its rebound
-    (STALL_RATE_WINDOW) do not count.
+    (STALL_RATE_WINDOW) do not count. ``first``: as in peak_rate.
     """
-    first = rise_index(curve, start_temperature)
+    if first is None:
+        first = rise_index(curve, start_temperature)
     if peak is None or first is None:
         return False
     part = curve[first:]
@@ -607,6 +926,205 @@ def newton_inflection(
     return True
 
 
+def _log_line(
+    points: Sequence[tuple[float, float]], asymptote: float
+) -> tuple[float, float, float] | None:
+    """For a fixed asymptote: least-squares line through ln(A - T) over t,
+    then the squared error in deg C. (error, a, b) with ln(A - T) = a + b t,
+    None unless the gap shrinks (b < 0)."""
+    n = len(points)
+    xs = [t for t, _ in points]
+    ys = [math.log(asymptote - v) for _, v in points]
+    mean_x = sum(xs) / n
+    mean_y = sum(ys) / n
+    sxx = sum((x - mean_x) ** 2 for x in xs)
+    if sxx == 0:
+        return None
+    b = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys, strict=True)) / sxx
+    if b >= 0:
+        return None
+    a = mean_y - b * mean_x
+    error = sum(
+        (v - (asymptote - math.exp(a + b * t))) ** 2
+        for t, v in zip(xs, (v for _, v in points), strict=True)
+    )
+    return error, a, b
+
+
+def fit_asymptote(
+    points: Sequence[tuple[float, float]],
+) -> tuple[float, float] | None:
+    """Least-squares fit of T = A - (A - T0) * e^(-t / tau) with A free:
+    (A deg C, tau seconds), None without a usable minimum.
+
+    ``points``: (seconds, deg C), oldest first. For each A the rest is a
+    straight line through ln(A - T) (_log_line); A is searched on a grid
+    from just above the highest point to CURVE_FIT_MAX_C (denser near the
+    data), then refined by golden-section search between the grid
+    neighbours of the best one. A best A at the cap means no curvature
+    (a straight line): None.
+    """
+    if len(points) < 3:
+        return None
+    if len(points) > CURVE_FIT_POINTS:
+        step = (len(points) - 1) / (CURVE_FIT_POINTS - 1)
+        points = [points[round(i * step)] for i in range(CURVE_FIT_POINTS)]
+    t0 = points[0][0]
+    points = [(t - t0, v) for t, v in points]
+    low = max(v for _, v in points) + 0.05
+    if low >= CURVE_FIT_MAX_C:
+        return None
+
+    def error(asymptote: float) -> float:
+        result = _log_line(points, asymptote)
+        return math.inf if result is None else result[0]
+
+    span = CURVE_FIT_MAX_C - low
+    grid = [low + span * (i / (CURVE_FIT_GRID - 1)) ** 3 for i in range(CURVE_FIT_GRID)]
+    errors = [error(a) for a in grid]
+    best = min(range(CURVE_FIT_GRID), key=errors.__getitem__)
+    if best == CURVE_FIT_GRID - 1 or not math.isfinite(errors[best]):
+        return None
+    lo, hi = grid[max(best - 1, 0)], grid[best + 1]
+    ratio = (math.sqrt(5) - 1) / 2
+    x1, x2 = hi - ratio * (hi - lo), lo + ratio * (hi - lo)
+    e1, e2 = error(x1), error(x2)
+    for _ in range(CURVE_FIT_STEPS):
+        if e1 < e2:
+            hi, x2, e2 = x2, x1, e1
+            x1 = hi - ratio * (hi - lo)
+            e1 = error(x1)
+        else:
+            lo, x1, e1 = x1, x2, e2
+            x2 = lo + ratio * (hi - lo)
+            e2 = error(x2)
+    asymptote = (lo + hi) / 2
+    result = _log_line(points, asymptote)
+    if result is None:
+        return None
+    return asymptote, -1 / result[2]
+
+
+class CurveFit(NamedTuple):
+    """Result of curve_model: the newest fit and how the fits agree."""
+
+    asymptote: float
+    tau: float
+    # The fits agree on the time to the goal (CURVE_FIT_TOLERANCE), and A
+    # is far enough above it for a time (CURVE_FIT_MARGIN).
+    stable: bool
+    # Largest minus smallest A of the fits (deg C).
+    spread: float
+    # Newest curve point (deg C).
+    newest: float
+    # Time the fitted curve covers (s).
+    span: float = 0.0
+    # The newest fit's A is the highest of the fits (heat turned up: the
+    # disagreement is on the faster side).
+    rising: bool = False
+
+
+def asymptote_sensitivity(
+    asymptote: float, temperature: float, end: float, error: float = 0.5
+) -> float:
+    """Relative change of the time from ``temperature`` to ``end`` when the
+    asymptote is ``error`` deg C lower (Newton: time = tau x
+    ln((A - T) / (A - goal)), tau the same); inf when it would not reach
+    the goal then."""
+    lower = asymptote - error
+    if asymptote <= end or lower <= end or temperature >= end:
+        return math.inf
+    now = math.log((asymptote - temperature) / (asymptote - end))
+    less = math.log((lower - temperature) / (lower - end))
+    return (less - now) / now if now > 0 else math.inf
+
+
+def curve_model(
+    session: CookSession,
+    curve: Sequence[tuple[float, float]],
+    first: int | None,
+    exclude: Sequence[tuple[float, float]] = (),
+) -> CurveFit | None:
+    """The curve model's newest fit when the fits exist and are plausible
+    (see CURVE_FIT_MIN_MINUTES), else None; ``stable`` tells whether they
+    agree on the time (needed to switch to the model). ``curve``: the per-minute curve
+    (unrounded means where known); ``first``: its first point after the
+    settling. Points in a drop of more than STALL_MAX_DROP and its rebound
+    are left out. None with an oven temperature (Newton takes precedence)
+    or without a goal. ``exclude``: further spans (curve offsets) left
+    out, the pulls found on the readings (a 20 s dip vanishes in the minute
+    means but distorts them)."""
+    end = goal(session)
+    if first is None or end is None or session.oven_temperature is not None:
+        return None
+    part = [
+        p
+        for p in curve[first:]
+        if not any(a - CURVE_INTERVAL < p[0] <= b for a, b in exclude)
+    ]
+    # A pulled / re-seated probe: the drop up to the curve's return to its
+    # level before it (and a minute of rebound) is left out; the core curve
+    # goes on underneath.
+    blocks = _dropout_blocks(part)
+    part = [p for p in part if not any(a < p[0] <= b for a, b in blocks)]
+    gaps = [CURVE_FIT_GAP * back for back in range(CURVE_FIT_STABLE)]
+    if len(part) < CURVE_FIT_MIN_MINUTES + gaps[-1]:
+        return None
+    fits = []
+    for gap in gaps:
+        fit = fit_asymptote(part[: len(part) - gap])
+        if fit is None:
+            return None
+        fits.append(fit)
+    asymptote, tau = fits[0]
+    newest = part[-1][1]
+    if (
+        any(a <= newest or a > CURVE_FIT_MAX_C for a, _ in fits)
+        or newest >= end
+        # Too short a span for the time constant: A is still a guess.
+        or part[-1][0] - part[0][0] < CURVE_FIT_SPAN_TAU * tau
+    ):
+        return None
+    asymptotes = [a for a, _ in fits]
+    # Stable: the fits agree on what matters, the time from the newest
+    # point to the goal (a higher A with a longer tau can give the same).
+    # (0.5.0b5 review: no margin above the goal any more - a bath 0.5 deg C
+    # above it has a real, stable time; how meaningful it is, is the
+    # sensitivity's question.)
+    stable = all(a > end for a in asymptotes)
+    if stable:
+        times = [t * math.log((a - newest) / (a - end)) for a, t in fits]
+        stable = max(times) - min(times) <= CURVE_FIT_TOLERANCE * min(times)
+    return CurveFit(
+        asymptote,
+        tau,
+        stable,
+        max(asymptotes) - min(asymptotes),
+        newest,
+        part[-1][0] - part[0][0],
+        asymptote >= max(asymptotes),
+    )
+
+
+def _dropout_blocks(
+    curve: Sequence[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    """Time spans (from, to) of drops of more than STALL_MAX_DROP between
+    consecutive points, up to the first point back at the level before the
+    drop plus CURVE_INTERVAL (rebound); to the end if it never comes back.
+    For the curve model: a probe out of the food for longer than any fixed
+    window does not reach the fit."""
+    blocks = []
+    for index in _drop_indices(curve):
+        before = curve[index - 1]
+        back = next(
+            (t for t, v in curve[index:] if v >= before[1]),
+            math.inf,
+        )
+        blocks.append((before[0], back + CURVE_INTERVAL))
+    return blocks
+
+
 def eta_state(
     session: CookSession | None,
     readings: Sequence[tuple[float, float]],
@@ -616,6 +1134,9 @@ def eta_state(
     stale: bool = False,
     risen: bool | None = None,
     pending: bool = False,
+    since: float | None = None,
+    model: tuple[float, float] | None = None,
+    unreachable: bool = False,
 ) -> tuple[str, datetime | None, str | None] | None:
     """ETA state, estimated finish and method from the current data alone
     (without the held estimate, see with_hold).
@@ -625,6 +1146,9 @@ def eta_state(
     - ``done``: the goal was reached once (``reached_at``, sticky even if
       the temperature falls again) or the newest reading is at or above it;
     - ``stall``: the cook is in the stall (no number);
+    - ``unreachable`` (method ``curve``): ``unreachable`` with a curve
+      model, its asymptote too near the goal for a time (decided by the
+      caller, see CURVE_UNREACHABLE_ENTER);
     - ``estimating``: no readings; ``stale`` (probe in the station or the
       newest reading older than ETA_STALE_AFTER, decided by the caller);
       ``pending`` (a stall being confirmed); not ``risen`` (ETA_MIN_RISE,
@@ -635,7 +1159,10 @@ def eta_state(
       ETA_MAX_REMAINING away;
     - ``estimate``: a finish time with method ``newton`` (``newton``: past
       the inflection, see newton_inflection, with the oven temperature
-      above the goal) or ``line`` (straight line at the current rate).
+      above the goal), ``curve`` (``model``: the fitted asymptote and time
+      constant of curve_model, no oven temperature; at least the straight
+      line's time) or ``line`` (straight line at
+      the current rate).
 
     The finish counts from the newest reading (not the fitted line, which
     lags by half the window) and is rounded to the full minute so the
@@ -657,7 +1184,11 @@ def eta_state(
         risen = start is not None and v_last - start >= ETA_MIN_RISE
     if not risen:
         return ETA_ESTIMATING, None, None
-    rate = rise_rate(readings)
+    if unreachable and model is not None and session.oven_temperature is None:
+        # The curve model's asymptote near or below the goal (see
+        # CURVE_UNREACHABLE_ENTER): no time to it.
+        return ETA_UNREACHABLE, None, METHOD_CURVE
+    rate = rise_rate(readings, since)
     if rate is None or rate <= 0:
         return ETA_ESTIMATING, None, None
     oven = session.oven_temperature
@@ -667,6 +1198,26 @@ def eta_state(
     else:
         method = METHOD_LINE
         remaining = (end - v_last) / rate
+        if model is not None and oven is None:
+            asymptote, tau = model
+            if asymptote > end and v_last < end:
+                curve = tau * math.log((asymptote - v_last) / (asymptote - end))
+                # Only ever lengthens the straight line's time: the model in
+                # charge, with the line's time as the floor (no flip to
+                # line where the two meet near the end) - up to
+                # CURVE_LINE_FLOOR_MAX times the model's own: a line far
+                # later than the model is a collapsing rate (a probe pulled
+                # into the air before the drop is recognised: +7 h), not a
+                # slower cook (that shows in the model, see unreachable).
+                # No floor while the readings fall (the last minute's high
+                # more than half a drop above the newest: maybe a pull the
+                # drop check has not seen yet).
+                recent = max(v for t, v in readings if t >= t_last - CURVE_INTERVAL)
+                if math.isfinite(curve):
+                    floor = min(remaining, CURVE_LINE_FLOOR_MAX * curve)
+                    if recent - v_last > STALL_MAX_DROP / 2:
+                        floor = curve
+                    method, remaining = METHOD_CURVE, max(curve, floor)
     if (
         remaining is None
         or not math.isfinite(remaining)
@@ -674,7 +1225,56 @@ def eta_state(
     ):
         return ETA_ESTIMATING, None, None
     eta = t_last + remaining
-    return ETA_ESTIMATE, dt_util.utc_from_timestamp(round(eta / 60) * 60), method
+    finish = round(eta / 60) * 60
+    if finish <= t_last:
+        finish = math.ceil(eta / 60) * 60  # never at or before now
+    return ETA_ESTIMATE, dt_util.utc_from_timestamp(finish), method
+
+
+def forecast_points(
+    method: str,
+    anchor: tuple[float, float],
+    finish: float,
+    end: float,
+    oven: float | None = None,
+) -> list[list[float]] | None:
+    """Forecast curve [[unix s, deg C], ...] from ``anchor`` to the goal
+    ``end`` at ``finish`` (FORECAST_SEGMENTS + 1 points, evenly spaced).
+
+    The shape is the model of the estimate: ``line`` a straight line,
+    ``newton`` the exponential approach to the oven temperature
+    T(t) = T_oven - (T_oven - T_0) * exp(-t / tau), with tau such that the
+    curve reaches the goal at the finish (as newton_remaining computed it,
+    up to the rounding of the finish to the minute). None if the anchor is
+    not before the finish and below the goal, or for Newton without an oven
+    temperature above the goal.
+    """
+    t0, v0 = anchor
+    span = finish - t0
+    if span <= 0 or v0 >= end:
+        return None
+    if method in (METHOD_NEWTON, METHOD_CURVE):
+        if oven is None or oven <= end:
+            return None
+        tau = span / math.log((oven - v0) / (oven - end))
+
+        def value(dt: float) -> float:
+            return oven - (oven - v0) * math.exp(-dt / tau)
+
+    else:
+
+        def value(dt: float) -> float:
+            return v0 + (end - v0) * dt / span
+
+    points = [
+        [
+            round(t0 + span * i / FORECAST_SEGMENTS),
+            round(value(span * i / FORECAST_SEGMENTS), 1),
+        ]
+        for i in range(FORECAST_SEGMENTS)
+    ]
+    points.append([round(finish), round(end, 1)])
+    return points
 
 
 class HeldEta(NamedTuple):
@@ -699,7 +1299,7 @@ class HeldEta(NamedTuple):
             at = float(data["at"])
         except (KeyError, TypeError, ValueError):
             return None
-        if finish is None or method not in (METHOD_LINE, METHOD_NEWTON):
+        if finish is None or method not in METHODS:
             return None
         return cls(finish, method, at)
 
@@ -716,7 +1316,8 @@ def with_hold(
 
     An ``estimating`` state after the rise shows the last valid estimate
     (``held``) while it is at most ETA_HOLD seconds old, except with the
-    probe in the station. ``done``, ``stall`` and a new estimate win.
+    probe in the station, and never once its finish is at or before now.
+    ``done``, ``stall`` and a new estimate win.
     """
     if (
         state is None
@@ -725,6 +1326,8 @@ def with_hold(
         or not risen
         or station
         or now - held.at > ETA_HOLD
+        # Never a finish at or before now (0.5.0b5: it showed 0 min left).
+        or held.finish.timestamp() <= now
     ):
         return state
     return ETA_ESTIMATE, held.finish, held.method
@@ -770,6 +1373,20 @@ def add_curve_point(
     curve.append((offset, round(celsius, 1)))
     if len(curve) > CURVE_MAX_POINTS:
         del curve[: len(curve) - CURVE_MAX_POINTS]
+
+
+def curve_from_data_float(data: Any) -> list[tuple[float, float]]:
+    """Stored pairs ([[a, b], ...]) of floats; [] for unusable data."""
+    if not isinstance(data, list):
+        return []
+    try:
+        return [
+            (float(p[0]), float(p[1]))
+            for p in data
+            if isinstance(p, (list, tuple)) and len(p) == 2
+        ]
+    except (TypeError, ValueError):
+        return []
 
 
 def curve_from_data(data: Any) -> list[tuple[int, float]]:
@@ -885,6 +1502,39 @@ class CookTracker:
         self.stall_seen = False
         self.newton_latched = False
         self.rise_reached = False
+        # Reading time of the rise (RISE_READINGS in a row at or above the
+        # threshold), None before or when only known from the curve.
+        self.rise_at: float | None = None
+        self._rise_count = 0
+        self._rise_first = 0.0
+        # End of the probe's settling after the rise (rate_start): the ETA
+        # rate counts readings from there, the peak rate curve points.
+        self.rate_from: float | None = None
+        # Unrounded minute means (offset -> deg C) of this run, for the
+        # settling check and the curve model (the curve is rounded to
+        # 0.1 deg C); stored only while the settling is pending.
+        self._means: dict[int, float] = {}
+        # Curve model (A, tau) of the newest curve minute (curve_model),
+        # None while a guard fails; refitted with every curve point.
+        self.model: tuple[float, float] | None = None
+        self._model_passes = 0
+        self._model_misses = 0
+        # The goal near the model's asymptote (state unreachable) and why
+        # (REASON_LEVEL / REASON_LATE).
+        self.unreachable = False
+        self.unreachable_reason = REASON_LATE
+        self._spreads: deque[float] = deque(maxlen=CURVE_SPREAD_MINUTES)
+        self._jumps = 0
+        # Pulls found on the readings (start, end) in unix s, for the curve
+        # model; an open drop holds the model.
+        self.pulls: list[tuple[float, float]] = []
+        self._drop_open = False
+        # The finish shown is updated at most once a minute (eta): the
+        # rate moves with every reading and the time wobbled.
+        self._shown: tuple[Any, ...] | None = None
+        # Curve offset where the (last) stall ended; the curve model fits
+        # only the curve after it.
+        self.stall_exit: int | None = None
         self.held: HeldEta | None = None
         # Recent estimates (the last ETA_WINDOW s), see add_reading.
         self._held_log: deque[HeldEta] = deque()
@@ -904,7 +1554,6 @@ class CookTracker:
         start = session.start_temperature
         self.reset()
         self.curve = curve_from_data(stored.get("curve"))
-        self.peak = peak_rate(self.curve, start)
         try:
             count = max(0, int(stored.get("stall_count", 0)))
         except (TypeError, ValueError):
@@ -913,7 +1562,51 @@ class CookTracker:
         self.stall = StallState(stalled, 0 if stalled else count)
         self.stall_seen = bool(stored.get("stall_seen", stalled))
         self.newton_latched = bool(stored.get("newton", False))
-        self.rise_reached = rise_index(self.curve, start) is not None
+        try:
+            self.rise_at = float(stored["rise_at"])
+        except (KeyError, TypeError, ValueError):
+            self.rise_at = None
+        self.rise_reached = (
+            self.rise_at is not None or rise_index(self.curve, start) is not None
+        )
+        # Unrounded means of the minutes before the settling (stored while
+        # it is pending), so a restart during it decides as live would.
+        self._means = {int(o): v for o, v in curve_from_data(stored.get("means"))}
+        # As found live; not yet: from the curve (the stored means where
+        # there are any, else the rounded values with SETTLE_ROUNDING).
+        try:
+            rate_from: float | None = float(stored["rate_from"])
+        except (KeyError, TypeError, ValueError):
+            rate_from = None
+        self.rate_from = (
+            rate_from if rate_from is not None else rate_start(session, self._exact())
+        )
+        self.peak = self._peak(session)
+        try:
+            self.stall_exit = int(stored["stall_exit"])
+        except (KeyError, TypeError, ValueError):
+            self.stall_exit = None
+        self.pulls = [
+            (float(a), float(b)) for a, b in curve_from_data_float(stored.get("pulls"))
+        ]
+        self._spreads.extend(
+            float(v) for v in stored.get("spreads") or [] if isinstance(v, (int, float))
+        )
+        # Refitted from the stored curve. On the model before the restart
+        # (stored): any plausible fit at once, with the stored unreachable
+        # flag (no flip back to the line); else as live, one minute ahead.
+        if stored.get("curve_on") is True:
+            self._model_passes = CURVE_FIT_ENTER
+            fit = self._fit(session)
+            if fit is not None:
+                self.model = (fit.asymptote, fit.tau)
+                self.unreachable = stored.get("unreachable") is True
+                end = goal(session)
+                if end is not None and fit.asymptote <= end:
+                    self.unreachable_reason = REASON_LEVEL
+        else:
+            self._model_passes = CURVE_FIT_ENTER - 1
+            self._refit(session)
         self.held = HeldEta.from_dict(stored.get("held_eta"))
         self.last_reading = _reading_from_data(stored.get("last_reading"))
 
@@ -924,7 +1617,19 @@ class CookTracker:
             "stalled": self.stall.stalled,
             "stall_count": self.stall.count,
             "stall_seen": self.stall_seen,
+            "stall_exit": self.stall_exit,
+            # The curve model's state: no flicker after a restart.
+            "curve_on": self.model is not None,
+            "unreachable": self.unreachable,
+            "spreads": list(self._spreads),
+            "pulls": [list(p) for p in self.pulls],
             "newton": self.newton_latched,
+            "rate_from": self.rate_from,
+            "rise_at": self.rise_at,
+            # Only while the settling is pending (a few minutes).
+            "means": []
+            if self.rate_from is not None
+            else [[o, v] for o, v in sorted(self._means.items())[-SETTLE_KEEP:]],
             "held_eta": None if self.held is None else self.held.as_dict(),
             "last_reading": None
             if self.last_reading is None
@@ -956,9 +1661,12 @@ class CookTracker:
             changes["reached_at"] = now
         if changes:
             session = session.with_(**changes)
+        self._track_pulls(stamp)
         result = self._add_to_curve(
             session, stamp - session.started.timestamp(), changes
         )
+        if self.rate_from is None:
+            self._rise_on_reading(session, stamp, celsius)
         # Remember the newest valid estimate (held while none can be made).
         state = self._state(session, stamp, station=False)
         if state is not None and state[0] == ETA_ESTIMATE and state[1] is not None:
@@ -968,6 +1676,18 @@ class CookTracker:
             self._held_log.popleft()
         self._forget_estimates_in_drop()
         return result
+
+    def _track_pulls(self, stamp: float) -> None:
+        """Pulls of the readings (drops) for the curve model; an open one
+        holds it."""
+        self._drop_open = False
+        for drop in drops(self.readings):
+            if drop.back is None:
+                self._drop_open = True
+                continue
+            span = (drop.start, drop.back + PULL_CURVE_SETTLE)
+            if not any(abs(a - span[0]) < 1 for a, _ in self.pulls):
+                self.pulls = [*self.pulls[-9:], span]
 
     def _forget_estimates_in_drop(self) -> None:
         """Estimates made from the first readings of a drop (before it was
@@ -1004,15 +1724,24 @@ class CookTracker:
         if self.curve and self.curve[-1][0] >= done * CURVE_INTERVAL:
             return ReadingResult(changes)  # minute already flushed (restart)
         add_curve_point(self.curve, done * CURVE_INTERVAL, total / count)
+        self._means[done * CURVE_INTERVAL] = total / count
+        if len(self._means) > CURVE_MAX_POINTS:
+            del self._means[min(self._means)]
         start = session.start_temperature
         if not self.rise_reached:
             self.rise_reached = rise_index(self.curve, start) is not None
-        self.peak = peak_rate(self.curve, start)
+        if self.rise_reached and self.rate_from is None:
+            self.rate_from = rate_start(session, self._exact())
+
+        self.peak = self._peak(session)
         old = self.stall
         self.stall = update_stall(old, session, self.curve, self.peak)
         # The event fires once per cook; a later stall only shows as state.
         event = self.stall.stalled and not old.stalled and not self.stall_seen
         self.stall_seen = self.stall_seen or self.stall.stalled
+        if old.stalled and not self.stall.stalled:
+            self.stall_exit = self.curve[-1][0]
+        self._refit(session)
         latched = False
         oven, end = session.oven_temperature, goal(session)
         if (
@@ -1020,7 +1749,7 @@ class CookTracker:
             and oven is not None
             and end is not None
             and oven > end
-            and newton_inflection(self.curve, start, self.peak)
+            and newton_inflection(self.curve, start, self.peak, self._first(session))
         ):
             self.newton_latched = latched = True
         return ReadingResult(
@@ -1031,6 +1760,130 @@ class CookTracker:
             newton_latched=latched,
         )
 
+    def _rise_on_reading(
+        self, session: CookSession, stamp: float, celsius: float
+    ) -> None:
+        """The rise on readings, and the fast path (steady_rise): a steady
+        rise counts as settled at the rise reading."""
+        start = session.start_temperature
+        if start is None:
+            return
+        if self.rise_at is None:
+            minutes = [v for _, v in self._exact()]
+            base = max(start, min(minutes)) if minutes else start
+            if celsius >= base + ETA_MIN_RISE:
+                self._rise_count += 1
+                if self._rise_count == 1:
+                    self._rise_first = stamp
+                if self._rise_count >= RISE_READINGS:
+                    self.rise_at = self._rise_first
+                    self.rise_reached = True
+            else:
+                self._rise_count = 0
+        if self.rise_at is None:
+            return
+        started = session.started.timestamp()
+        points = [(started, start)]
+        has_partial = False
+        points += [(started + o + CURVE_INTERVAL / 2, v) for o, v in self._exact()]
+        if self.minute is not None:
+            minute_start = started + self.minute[0] * CURVE_INTERVAL
+            partial = [(t, v) for t, v in self.readings if t >= minute_start]
+            if partial and partial[-1][0] - partial[0][0] >= STEADY_PARTIAL_S:
+                has_partial = True
+                points.append(
+                    (
+                        sum(t for t, _ in partial) / len(partial),
+                        sum(v for _, v in partial) / len(partial),
+                    )
+                )
+        if steady_rise(points, has_partial):
+            self.rate_from = self.rise_at
+
+    def _fit(self, session: CookSession) -> CurveFit | None:
+        """curve_model on the curve from the settling, after a stall only
+        from its end (none while it lasts), without the pulls."""
+        first = self._first(session)
+        if self.stall_seen:
+            if self.stall.stalled or self.stall.pending or self.stall_exit is None:
+                return None
+            after = next(
+                (i for i, (o, _) in enumerate(self.curve) if o > self.stall_exit),
+                None,
+            )
+            first = None if first is None or after is None else max(first, after)
+        started = session.started.timestamp()
+        exclude = [(a - started, b - started) for a, b in self.pulls]
+        return curve_model(session, self._exact(), first, exclude)
+
+    def refit(self, session: CookSession) -> None:
+        """The curve model for a changed goal (update_cook), at once."""
+        self._refit(session)
+
+    def _refit(self, session: CookSession) -> None:
+        """The curve model with hysteresis: switched to after CURVE_FIT_ENTER
+        minutes in a row with stable fits (or fits agreeing on an asymptote
+        near the goal), kept while the fits exist (dropped after
+        CURVE_FIT_HOLD minutes without); a jump of A or an open drop holds
+        it (CURVE_A_JUMP); ``unreachable`` with its own hysteresis
+        (CURVE_UNREACHABLE_ENTER / _LEAVE, CURVE_SPREAD_MINUTES)."""
+        if self._drop_open and self.model is not None:
+            return  # a pulled probe: keep the model as it is
+        fit = self._fit(session)
+        end = goal(session)
+        if fit is None or end is None:
+            self._model_passes = 0
+            self._model_misses += 1
+            if self._model_misses >= CURVE_FIT_HOLD:
+                self.model = None
+                self.unreachable = False
+                self._spreads.clear()
+            return
+        self._model_misses = 0
+        if self.model is not None and abs(fit.asymptote - self.model[0]) > CURVE_A_JUMP:
+            self._jumps += 1
+            if self._jumps < CURVE_FIT_HOLD:
+                return
+        self._jumps = 0
+        # A rising (heat turned up): the fits' disagreement says the goal
+        # comes sooner, not that it may not come - no error from it.
+        self._spreads.append(0.0 if fit.rising else fit.spread)
+        error = max(CURVE_SPREAD_FLOOR, statistics.median(self._spreads))
+        sensitivity = asymptote_sensitivity(fit.asymptote, fit.newest, end, error)
+        if fit.span < CURVE_UNREACHABLE_SPAN_TAU * fit.tau:
+            sensitivity = 0.0  # too early to call the goal out of reach
+        if self.model is None:
+            near = (
+                fit.spread <= CURVE_NEAR_SPREAD
+                and sensitivity >= CURVE_UNREACHABLE_ENTER
+            )
+            self._model_passes = self._model_passes + 1 if fit.stable or near else 0
+            if self._model_passes < CURVE_FIT_ENTER:
+                return
+        self.model = (fit.asymptote, fit.tau)
+        if self.unreachable:
+            self.unreachable = sensitivity > CURVE_UNREACHABLE_LEAVE
+        else:
+            self.unreachable = sensitivity >= CURVE_UNREACHABLE_ENTER
+        self.unreachable_reason = REASON_LEVEL if fit.asymptote <= end else REASON_LATE
+
+    def _exact(self) -> list[tuple[float, float]]:
+        """The curve with the unrounded means where known (settling)."""
+        return [(o, self._means.get(int(o), v)) for o, v in self.curve]
+
+    def _first(self, session: CookSession) -> int | None:
+        """First curve point of the rates (after the settling), or None."""
+        if self.rate_from is None:
+            return None
+        return _first_from(self.curve, session.started.timestamp(), self.rate_from)
+
+    def _peak(self, session: CookSession) -> Peak | None:
+        """Peak rate from the first point after the settling; None before."""
+        first = self._first(session)
+        if first is None:
+            return None
+        return peak_rate(self.curve, session.start_temperature, first)
+
     def flush_minute(self) -> None:
         """Add the minute in progress to the curve (end of cook, restart)."""
         current, self.minute = self.minute, None
@@ -1039,6 +1892,7 @@ class CookTracker:
         done, total, count = current
         if not self.curve or self.curve[-1][0] < done * CURVE_INTERVAL:
             add_curve_point(self.curve, done * CURVE_INTERVAL, total / count)
+            self._means[done * CURVE_INTERVAL] = total / count
 
     def reading_age(self, now: float) -> float:
         """Seconds since the newest reading (0 without readings)."""
@@ -1053,21 +1907,70 @@ class CookTracker:
             stalled=self.stall.stalled,
             newton=self.newton_latched,
             stale=station or self.reading_age(now) > ETA_STALE_AFTER,
-            risen=self.rise_reached,
+            # Risen and settled: before the settling there is no rate.
+            risen=self.rate_from is not None,
             pending=self.stall.pending,
+            since=self.rate_from,
+            model=self.model,
+            unreachable=self.unreachable,
         )
 
     def eta(
         self, session: CookSession | None, now: float, *, station: bool = False
     ) -> tuple[str, datetime | None, str | None] | None:
-        """ETA state, finish and method, the held estimate included."""
-        return with_hold(
-            self._state(session, now, station=station),
-            self.held,
-            now,
-            risen=self.rise_reached,
-            station=station,
+        """ETA state, finish and method, the held estimate included. An
+        estimate keeps its finish for the rest of the wall-clock minute
+        while state, method and goal stay (the rate moves with every
+        reading; the time wobbled by a minute or two every few seconds)."""
+        live = self._state(session, now, station=station)
+        state = with_hold(
+            live, self.held, now, risen=self.rise_reached, station=station
         )
+        if (
+            state is None
+            or state[0] != ETA_ESTIMATE
+            or session is None
+            or live is None
+            or live[0] != ETA_ESTIMATE
+        ):
+            # Not a live estimate (a held one is shown as it is: a pull just
+            # recognised replaces an estimate made from its first readings).
+            self._shown = None
+            return state
+        key = (int(now // 60), state[2], goal(session), session.oven_temperature)
+        shown = self._shown
+        if shown is not None and shown[0] == key:
+            return shown[1]
+        self._shown = (key, state)
+        return state
+
+    def forecast(
+        self, session: CookSession | None, now: float, *, station: bool = False
+    ) -> list[list[float]] | None:
+        """Forecast curve of the current estimate (forecast_points), from
+        the newest curve point (middle of its minute); None without an
+        estimate (the held one included) or curve."""
+        eta = self.eta(session, now, station=station)
+        if (
+            session is None
+            or eta is None
+            or eta[0] != ETA_ESTIMATE
+            or eta[1] is None
+            or not self.curve
+            or (end := goal(session)) is None
+        ):
+            return None
+        offset, celsius = self.curve[-1]
+        anchor = (session.started.timestamp() + offset + CURVE_INTERVAL / 2, celsius)
+        method = eta[2] or METHOD_LINE
+        oven = session.oven_temperature
+        if method == METHOD_CURVE:
+            # The fitted asymptote shapes it (a held curve estimate without
+            # a model any more: straight).
+            oven = None if self.model is None else self.model[0]
+            if oven is None:
+                method = METHOD_LINE
+        return forecast_points(method, anchor, eta[1].timestamp(), end, oven)
 
     def next_change(self, now: float) -> float | None:
         """Seconds until the ETA can change without a reading (stale
@@ -1077,6 +1980,7 @@ class CookTracker:
             due.append(self.readings[-1][0] + ETA_STALE_AFTER)
         if self.held is not None:
             due.append(self.held.at + ETA_HOLD)
+            due.append(self.held.finish.timestamp())  # a held finish passing
         future = [t - now for t in due if t >= now]
         return min(future) if future else None
 

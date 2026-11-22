@@ -19,9 +19,16 @@
  *  - presets: websocket inkbird_thermometer/presets (once per connection)
  *  - session start temperature (deg C): inkbird_thermometer/session
  *  - progress, finish, food, doneness, target, low, mode: entity states
- *  - remaining time: sensor.cook_eta (estimating | estimate | stall | done,
- *    attribute method line | newton, reached_at in done); without that entity
- *    (older backend) sensor.cook_finish alone
+ *  - remaining time: sensor.cook_eta (estimating | estimate | stall | done |
+ *    unreachable; attribute method line | newton | curve, reached_at in
+ *    done, risen: the rise note only while false, in unreachable asymptote
+ *    and reason level | late); without that entity (older backend)
+ *    sensor.cook_finish alone
+ *  - forecast curve: attribute forecast of sensor.cook_eta in state estimate
+ *    ([[unix s, deg C], ...] to the finish), drawn dashed after the curve
+ *  - pre-alarm: select.pre_alarm (the device's answer; "off" or deg C
+ *    option), else the session's pre_alarm (deg C option)
+ *  - settings of a running custom cook: service update_cook (no new cook)
  *  - oven temperature: number.oven_temperature (0 = not set), offered in the
  *    start form and the running view only when that entity exists
  *  - curve: history/history_during_period of the temperature sensor from
@@ -42,7 +49,7 @@
  * and a render error never leaves a service call half queued.
  */
 
-const CARD_VERSION = "0.4.2";
+const CARD_VERSION = "0.5.0b5";
 const DOMAIN = "inkbird_thermometer";
 const PRE_ALARMS = [0, 5, 10, 20, 30]; // deg C keys of the service
 const PRE_ALARM_F = { 0: 0, 5: 9, 10: 18, 20: 36, 30: 54 };
@@ -61,6 +68,17 @@ const LIMITS = {
 };
 const CHART_W = 600;
 const CHART_H = 200;
+// Height of a chart label in % of the chart (0.8rem text; 180 px chart).
+const LABEL_PCT = 12;
+// Chart tween: new values glide over CHART_TWEEN_MS (eased); not when the
+// chart was last shown more than CHART_TWEEN_STALE_MS ago (a large jump).
+const CHART_TWEEN_MS = 600;
+const CHART_TWEEN_STALE_MS = 90000;
+// Forecast time axis: it ends at the finish, but at most FORECAST_SPAN times
+// the elapsed cook time (at least FORECAST_MIN_MS) after now; the dashed
+// line is cut at that edge.
+const FORECAST_SPAN = 2;
+const FORECAST_MIN_MS = 30 * 60000;
 // Press-and-hold on a stepper: first repeat after REPEAT_DELAY, then every REPEAT_MS.
 const REPEAT_DELAY = 400;
 const REPEAT_MS = 110;
@@ -93,6 +111,10 @@ const STRINGS = {
     target: "Ziel",
     low: "Untergrenze",
     preAlarm: "Vorwarnung",
+    settings: "Einstellungen",
+    apply: "Übernehmen",
+    applied: "Übernommen",
+    now: "jetzt",
     range: "Bereich",
     inRange: "Im Bereich",
     finishAt: "Fertig",
@@ -106,6 +128,9 @@ const STRINGS = {
     stallHint: "Kerntemperatur steht, dauert länger",
     chart: "Temperaturverlauf",
     ovenNote: "(mit Garraum)",
+    curveNote: "(Kurve)",
+    unreachableLevel: "Kurve flacht bei ≈{temp} ab – Ziel wohl nicht erreichbar",
+    unreachableLate: "Ziel erst sehr spät – Zeit nicht schätzbar",
     done: "fertig",
     mute: "Alarm stummschalten",
     finish: "Garen beenden",
@@ -136,6 +161,10 @@ const STRINGS = {
     target: "Target",
     low: "Lower limit",
     preAlarm: "Pre-alarm",
+    settings: "Settings",
+    apply: "Apply",
+    applied: "Applied",
+    now: "now",
     range: "Range",
     inRange: "In range",
     finishAt: "Ready at",
@@ -149,6 +178,9 @@ const STRINGS = {
     stallHint: "Core temperature plateau, takes longer",
     chart: "Temperature curve",
     ovenNote: "(oven-based)",
+    curveNote: "(curve)",
+    unreachableLevel: "Levelling off at ≈{temp} – target likely out of reach",
+    unreachableLate: "Target very late – time can't be estimated",
     done: "done",
     mute: "Mute alarm",
     finish: "Finish cook",
@@ -401,7 +433,8 @@ function startPayload(sel, presets, unit = "°C", ovenUnit = unit) {
         food_index: sel.food,
         target: toServiceC(sel.target, unit),
         mode,
-        pre_alarm: sel.pre ? String(sel.pre) : "off",
+        // Pre-alarm with a target alone only (range: off, as in the app).
+        pre_alarm: mode === "target" && sel.pre ? String(sel.pre) : "off",
       };
       if (mode === "range") data.low = toServiceC(sel.low, unit);
     }
@@ -425,7 +458,9 @@ function startPayload(sel, presets, unit = "°C", ovenUnit = unit) {
 // Remaining-time display: { finish, left, note, hint, done } as HTML-safe text.
 // eta: cook_eta state or undefined when the entity does not exist.
 // unit: temperature unit of the minimum rise named while estimating.
-function etaView(eta, finishState, now, loc = localeOf(null), unit = loc.unit) {
+// goal: the cook's goal in the display unit (the asymptote near it with one
+// decimal).
+function etaView(eta, finishState, now, loc = localeOf(null), unit = loc.unit, goal = null) {
   const t = loc.t || STRINGS.en;
   const u = unit === "°F" ? "°F" : "°C";
   const riseNote = t.estimatingNote.replace("{rise}", `+${RISE[u]}${NB}${u}`);
@@ -436,17 +471,40 @@ function etaView(eta, finishState, now, loc = localeOf(null), unit = loc.unit) {
   if (eta === undefined) return { finish: at, left, note: "", hint: "", done: "" };
   switch (eta.state) {
     case "estimating":
-      return { finish: "—", left: t.estimating, note: riseNote, hint: "", done: "" };
+      // The rise note only before the rise (attribute risen; an older
+      // backend without it: always, as before). After the rise the rate
+      // still needs its first minute of readings past the probe's settling.
+      return { finish: "—", left: t.estimating, note: eta.attributes && eta.attributes.risen === true ? "" : riseNote, hint: "", done: "" };
     case "stall":
       return { finish: "—", left: t.stall, note: "", hint: t.stallHint, done: "" };
     case "estimate":
       return {
         finish: at,
         left,
-        note: hasFinish && eta.attributes && eta.attributes.method === "newton" ? t.ovenNote : "",
+        // The note line is kept (empty) for every estimate: switching
+        // between line and curve / oven does not move the layout.
+        reserve: true,
+        // Newton with the oven temperature, or the curve model without one.
+        note: !hasFinish || !eta.attributes ? "" : eta.attributes.method === "newton" ? t.ovenNote : eta.attributes.method === "curve" ? t.curveNote : "",
         hint: "",
         done: "",
       };
+    case "unreachable": {
+      // No time: the curve levels off at or below the goal (reason level,
+      // with the asymptote - one decimal when it is within about 2 deg C of
+      // the goal, so "≈ 70" never reads like the goal itself), or the goal
+      // comes so late the time is too uncertain (late).
+      const attrs = eta.attributes || {};
+      const a = Number(attrs.asymptote);
+      const level = attrs.reason === "level" || (attrs.reason === undefined && Number.isFinite(a) && goal !== null && (u === "°F" ? cToF(a) : a) <= goal);
+      if (!level || !Number.isFinite(a)) {
+        return { finish: "—", left: "—", note: "", hint: "", done: "", unreachable: t.unreachableLate };
+      }
+      const value = u === "°F" ? cToF(a) : a;
+      const near = goal !== null && Math.abs(value - goal) < (u === "°F" ? 3.6 : 2);
+      const shown = `${NB}${fmt(value, near ? 1 : 0, loc)}${NB}${u}`;
+      return { finish: "—", left: "—", note: "", hint: "", done: "", unreachable: t.unreachableLevel.replace("{temp}", shown) };
+    }
     case "done": {
       const reached = Date.parse((eta.attributes && eta.attributes.reached_at) || "");
       const done = Number.isFinite(reached) ? `${t.done} · ${clock(new Date(reached), loc)}` : t.done;
@@ -459,6 +517,101 @@ function etaView(eta, finishState, now, loc = localeOf(null), unit = loc.unit) {
 
 function remainingMinutes(finish, now) {
   return Math.max(0, Math.ceil((finish - now) / 60000));
+}
+
+// Forecast of cook_eta (state estimate only) -> [[ms, value in unit], ...];
+// [] without one. The backend sends deg C.
+function forecastPoints(eta, unit = "°C") {
+  const raw = eta && eta.state === "estimate" && eta.attributes ? eta.attributes.forecast : null;
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const p of raw) {
+    const t = Array.isArray(p) ? Number(p[0]) * 1000 : NaN;
+    const c = Array.isArray(p) ? Number(p[1]) : NaN;
+    if (Number.isFinite(t) && Number.isFinite(c)) out.push([t, unit === "°F" ? cToF(c) : c]);
+  }
+  return out.sort((a, b) => a[0] - b[0]);
+}
+
+// Forecast re-anchored on the newest reading: the backend's forecast starts
+// at the last per-minute curve point (it changes once a minute, not with
+// every reading), so the newest reading can lie off it. Between that
+// reading and the end (finish, goal) the forecast is rescaled in value -
+// v' = v_last + (F(t) - F(t_last)) * (goal - v_last) / (goal - F(t_last)) -
+// so it starts exactly at the reading, still ends at (finish, goal) and
+// keeps the model's shape (a straight line stays straight, Newton's
+// exponential keeps its time constant). [] when the reading is at or after
+// the end or at or above the goal. last: [ms, value]; forecast: forecastPoints().
+function reanchorForecast(forecast, last) {
+  if (!forecast.length || !last) return [];
+  const [tl, vl] = last;
+  const end = forecast[forecast.length - 1];
+  // At or after the finish, or at or above the goal: nothing ahead (no
+  // falling line).
+  if (tl >= end[0] || vl >= end[1]) return [];
+  // Forecast value at the reading's time: interpolated; before the
+  // forecast starts, its first segment extended back (one point: its value).
+  let ft = forecast[0][1];
+  if (forecast.length > 1 && tl < forecast[0][0]) {
+    const [[ta, va], [tb, vb]] = forecast;
+    ft = va - ((vb - va) * (ta - tl)) / (tb - ta);
+  }
+  for (let i = 1; i < forecast.length; i++) {
+    const [ta, va] = forecast[i - 1];
+    const [tb, vb] = forecast[i];
+    if (tl >= ta && tl <= tb) {
+      ft = va + ((vb - va) * (tl - ta)) / (tb - ta);
+      break;
+    }
+  }
+  const span = end[1] - ft;
+  const scale = Math.abs(span) > 1e-9 ? (end[1] - vl) / span : null;
+  const out = [[tl, vl]];
+  for (const [t, v] of forecast) {
+    if (t <= tl) continue;
+    // Degenerate (forecast flat at the reading's time): straight line.
+    const value = scale === null ? vl + ((end[1] - vl) * (t - tl)) / (end[0] - tl) : vl + (v - ft) * scale;
+    out.push([t, value]);
+  }
+  return out;
+}
+
+// Pre-alarm in deg C (service option) from select.pre_alarm ("off", "5", ...)
+// or, without a usable state, from the session (deg C option); 0 = off.
+function preAlarmKey(selectState, session) {
+  if (selectState && selectState.state === "off") return 0;
+  const v = Number(selectState && selectState.state);
+  if (PRE_ALARMS.includes(v)) return v;
+  const s = Number(session && session.pre_alarm);
+  return PRE_ALARMS.includes(s) ? s : 0;
+}
+
+// Pre-alarm distance below the target in the display unit.
+function preAlarmDelta(key, unit = "°C") {
+  return unit === "°F" ? PRE_ALARM_F[key] || 0 : key || 0;
+}
+
+// update_cook fields of the running view's settings (values in the display
+// unit, sent in deg C): only what differs from base (the running settings,
+// _runningSettings), so an untouched value keeps the device's exact deg F
+// (a rounded deg C would move 146 deg F to 145). A bound the running mode
+// does not use is always sent (base only has a default for it). Lower limit
+// only: no target. Pre-alarm only with a target alone (as in the Inkbird
+// app, INT11iCustomPresetActivity): range and lower limit send it off when
+// one is set. Without base: all.
+function updatePayload(edit, unit = "°C", base = null) {
+  const mode = customMode(edit);
+  const from = base ? customMode(base) : null;
+  const data = {};
+  if (mode !== from) data.mode = mode;
+  const usesHigh = (m) => m === "target" || m === "range";
+  const usesLow = (m) => m === "range" || m === "low";
+  if (usesHigh(mode) && (!base || !usesHigh(from) || edit.target !== base.target)) data.target = toServiceC(edit.target, unit);
+  if (usesLow(mode) && (!base || !usesLow(from) || edit.low !== base.low)) data.low = toServiceC(edit.low, unit);
+  if (mode !== "target") {
+    if (!base || base.pre) data.pre_alarm = "off";
+  } else if (!base || edit.pre !== base.pre) data.pre_alarm = edit.pre ? String(edit.pre) : "off";
+  return data;
 }
 
 // History (compressed or full format) -> [[ms, value], ...], oldest first.
@@ -477,10 +630,13 @@ function historyPoints(list) {
 }
 
 // SVG path data of the curve in a CHART_W x CHART_H box. extra: further
-// values (range bounds, lower limit) that must be in view; their y in extraY.
-function curveGeometry(points, t0, t1, goal, extra = []) {
+// values (range bounds, lower limit, pre-alarm) that must be in view; their y
+// in extraY. tail: forecast points; its path (tail) starts at the newest
+// measured point and takes the forecast points after it.
+function curveGeometry(points, t0, t1, goal, extra = [], tail = []) {
   if (!points.length) return null;
-  const values = points.map((p) => p[1]);
+  const ahead = forecastAhead(points[points.length - 1], tail, t1);
+  const values = [...points, ...ahead].map((p) => p[1]);
   if (goal !== null && goal !== undefined) values.push(goal);
   const marks = extra.filter((v) => v !== null && v !== undefined && Number.isFinite(Number(v)));
   values.push(...marks);
@@ -489,16 +645,187 @@ function curveGeometry(points, t0, t1, goal, extra = []) {
   const pad = Math.max(2, (hi - lo) * 0.08);
   lo = Math.floor(lo - pad);
   hi = Math.ceil(hi + pad);
+  return chartGeometry({ pts: points, t0, t1, lo, hi, goal, extra, tail });
+}
+
+// Forecast points after the newest measured one, cut at t1 (the point at t1
+// interpolated).
+function forecastAhead(last, tail, t1) {
+  const ahead = [];
+  let prev = last;
+  for (const p of tail) {
+    if (p[0] <= last[0]) continue;
+    if (p[0] > t1) {
+      if (prev[0] < t1) ahead.push([t1, prev[1] + ((p[1] - prev[1]) * (t1 - prev[0])) / (p[0] - prev[0])]);
+      break;
+    }
+    ahead.push(p);
+    prev = p;
+  }
+  return ahead;
+}
+
+// Geometry of a chart model with a given scale: { pts, t0, t1, lo, hi, goal,
+// extra, tail } (data space) -> path data and positions in the CHART_W x
+// CHART_H box. Used for the markup and for every frame of the tween.
+function chartGeometry(m) {
+  const { pts: points, t0, t1, lo, hi, goal } = m;
+  const extra = m.extra || [];
+  if (!points.length) return null;
+  const last = points[points.length - 1];
+  const ahead = forecastAhead(last, m.tail || [], t1);
   const span = Math.max(1, t1 - t0);
   const x = (t) => ((Math.min(Math.max(t, t0), t1) - t0) / span) * CHART_W;
-  const y = (v) => CHART_H - ((v - lo) / (hi - lo)) * CHART_H;
+  const y = (v) => CHART_H - ((v - lo) / Math.max(1e-9, hi - lo)) * CHART_H;
   const pts = points.map(([t, v]) => `${x(t).toFixed(1)},${y(v).toFixed(1)}`);
   const line = `M${pts.join("L")}`;
-  const last = points[points.length - 1];
+  const future = ahead.length ? `M${[last, ...ahead].map(([t, v]) => `${x(t).toFixed(1)},${y(v).toFixed(1)}`).join("L")}` : "";
   const area = `${line}L${x(last[0]).toFixed(1)},${CHART_H}L${x(points[0][0]).toFixed(1)},${CHART_H}Z`;
   const goalY = goal === null || goal === undefined ? null : y(goal);
   const extraY = extra.map((v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? null : y(v)));
-  return { line, area, lo, hi, goalY, extraY };
+  const tip = ahead.length ? ahead[ahead.length - 1] : null;
+  return { line, area, lo, hi, goalY, extraY, tail: future, nowX: ahead.length ? x(last[0]) : null, tipY: tip ? y(tip[1]) : null, dot: [x(last[0]), y(last[1])] };
+}
+
+// Label positions: specs [{ y (box units), side }] in drawing order -> [{ at
+// (% of the chart), below }]. Just above the line; below it when the line is
+// at the very top or the space above is taken by an earlier label; below the
+// lowest label it would overlap otherwise. side "above" / "below" forces the
+// side. Never below the chart (100 %). LABEL_PCT: label height in %.
+function placeLabels(specs) {
+  const placed = [];
+  return specs.map(({ y, side = "" }) => {
+    const pct = (y / CHART_H) * 100;
+    const free = (top) => !placed.some(([a, b]) => top < b && a < top + LABEL_PCT);
+    let top = pct - LABEL_PCT;
+    let at = pct;
+    let below = side === "below";
+    if (below || (side !== "above" && (top < 0 || !free(top)))) {
+      below = true;
+      top = pct;
+      if (!side && !free(top)) top = at = Math.max(...placed.map(([, b]) => b));
+      if (top + LABEL_PCT > 100) top = at = 100 - LABEL_PCT;
+    }
+    placed.push([top, top + LABEL_PCT]);
+    return { at, below };
+  });
+}
+
+// ------------------------------------------------------------ chart tween
+
+// Value of points a (oldest first) at time t: interpolated; before / after
+// it, its first / last value.
+function valueAt(a, t) {
+  if (t <= a[0][0]) return a[0][1];
+  for (let i = 1; i < a.length; i++) {
+    if (t <= a[i][0]) {
+      const [ta, va] = a[i - 1];
+      const [tb, vb] = a[i];
+      return tb === ta ? vb : va + ((vb - va) * (t - ta)) / (tb - ta);
+    }
+  }
+  return a[a.length - 1][1];
+}
+
+// Points between a and b at k (0 = a, 1 = b), in b's length: each point of b
+// starts where a was at its time (a resampled onto b's times); points beyond
+// a's end grow out of a's last point. A common prefix is taken as it is.
+function tweenPoints(a, b, k) {
+  if (!a || !a.length || k >= 1) return b.slice();
+  const out = [];
+  let i = 0;
+  while (i < b.length && i < a.length && a[i][0] === b[i][0] && a[i][1] === b[i][1]) out.push(b[i++]);
+  const aEnd = a[a.length - 1];
+  for (; i < b.length; i++) {
+    const [t, v] = b[i];
+    const from = t > aEnd[0] ? aEnd : [t, valueAt(a, t)];
+    out.push([from[0] + (t - from[0]) * k, from[1] + (v - from[1]) * k]);
+  }
+  return out;
+}
+
+const lerp = (a, b, k) => (a === null || a === undefined || b === null || b === undefined ? b : a + (b - a) * k);
+
+// Chart model between a and b at k: scale (t1, lo, hi), goal and marks, the
+// measured points and the forecast, all in data space.
+function tweenChart(a, b, k) {
+  return {
+    ...b,
+    t1: lerp(a.t1, b.t1, k),
+    lo: lerp(a.lo, b.lo, k),
+    hi: lerp(a.hi, b.hi, k),
+    goal: lerp(a.goal, b.goal, k),
+    extra: b.extra.map((v, i) => lerp(a.extra[i], v, k)),
+    pts: tweenPoints(a.pts, b.pts, k),
+    tail: tweenPoints(a.tail.length ? a.tail : a.pts.slice(-1), b.tail, k),
+  };
+}
+
+// Ease in and out (cubic).
+function ease(k) {
+  return k < 0.5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2;
+}
+
+// What changes when the chart shows a new model: "first" (nothing shown, a
+// new cook, the history arrived: another first point), "same" (nothing to move: tick-only renders), "structure"
+// (other elements), "stale" (last shown long ago, hidden page), "reduced"
+// (prefers-reduced-motion), else "animate".
+function chartTweenPlan(shown, next, { now, shownAt, reduced, hidden }) {
+  if (!shown || !next || shown.t0 !== next.t0 || shown.head !== next.head) return "first";
+  if (shown.sig === next.sig) return "same";
+  if (shown.structure !== next.structure) return "structure";
+  if (hidden || now - shownAt > CHART_TWEEN_STALE_MS) return "stale";
+  if (reduced) return "reduced";
+  return "animate";
+}
+
+// ------------------------------------------------------------ in-place updates
+
+// Same node structure (types, tags, child counts), recursively.
+function sameShape(a, b) {
+  if (a.nodeType !== b.nodeType) return false;
+  if (a.nodeType !== 1) return true;
+  if (a.tagName !== b.tagName || a.childNodes.length !== b.childNodes.length) return false;
+  for (let i = 0; i < a.childNodes.length; i++) if (!sameShape(a.childNodes[i], b.childNodes[i])) return false;
+  return true;
+}
+
+// Copies text and attributes of b onto a (same shape).
+function copyValues(a, b) {
+  if (a.nodeType !== 1) {
+    if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue;
+    return;
+  }
+  for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+  for (const { name, value } of [...b.attributes]) {
+    if (a.getAttribute(name) === value) continue;
+    a.setAttribute(name, value);
+    // An input's shown value is its property once typed into (the attribute
+    // only sets the default): follow a new value (focused parts are skipped).
+    if (name === "value" && a.tagName === "INPUT") a.value = value;
+  }
+  for (let i = 0; i < a.childNodes.length; i++) copyValues(a.childNodes[i], b.childNodes[i]);
+}
+
+// Updates the children of el to markup in place when only values differ;
+// false when the structure differs or there is no DOM parser (caller
+// replaces the markup).
+function morphPart(el, markup) {
+  let source;
+  try {
+    const tpl = document.createElement("template");
+    if (!tpl || !tpl.content) return false;
+    tpl.innerHTML = markup;
+    source = tpl.content;
+  } catch (_err) {
+    return false;
+  }
+  const a = el.childNodes;
+  const b = source.childNodes;
+  if (!a || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (!sameShape(a[i], b[i])) return false;
+  for (let i = 0; i < a.length; i++) copyValues(a[i], b[i]);
+  return true;
 }
 
 // Markup with parts: part(key, html) returns a placeholder; assemble()
@@ -576,15 +903,16 @@ const STYLE = `
 
   .run, .run .left { display: grid; gap: 16px; }
   .what .food { font-size: 1.35rem; font-weight: 500; }
-  .what .sub { font-size: 0.95rem; color: var(--secondary-text-color); margin-top: 2px; }
+  .what .sub { font-size: 0.95rem; color: var(--secondary-text-color); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pill { display: inline-block; margin-left: 8px; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--primary-color); border: 1px solid currentColor; border-radius: 999px; padding: 1px 8px; vertical-align: middle; }
   .bar { height: 14px; border-radius: 7px; background: color-mix(in srgb, var(--primary-color) 14%, var(--secondary-background-color)); overflow: hidden; }
   .bar .fill { width: 100%; height: 100%; background: var(--primary-color); transform-origin: left center; transition: transform 0.6s ease; }
   .ends { display: flex; justify-content: space-between; margin-top: 6px; font-size: 0.85rem; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
   .ends .pct { font-size: 1.1rem; font-weight: 500; color: var(--primary-text-color); }
-  .eta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .eta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; min-height: 5.75rem; align-content: start; contain: layout; }
   .eta .v { font-size: 1.6rem; font-weight: 500; font-variant-numeric: tabular-nums; }
   .eta .wide { grid-column: 1 / -1; }
+  .eta .v.unreachable { font-size: 1.15rem; line-height: 1.3; }
   .eta .note { font-size: 0.85rem; font-weight: 400; color: var(--secondary-text-color); margin-top: 2px; white-space: nowrap; }
   .eta .hint { grid-column: 1 / -1; font-size: 0.85rem; color: var(--secondary-text-color); }
   .oven .row { gap: 8px; }
@@ -592,13 +920,17 @@ const STYLE = `
   .oven input:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
   .oven input:invalid { border-color: var(--error-color); }
   .oven .u { color: var(--secondary-text-color); }
-  .chart { position: relative; height: 180px; }
+  .chart { position: relative; height: 180px; contain: layout; }
   .chart svg { display: block; width: 100%; height: 100%; overflow: visible; }
   .chart .mark { position: absolute; left: 4px; transform: translateY(calc(-100% - 2px)); font-size: 0.8rem; font-weight: 500; color: var(--primary-text-color); font-variant-numeric: tabular-nums; white-space: nowrap; background: color-mix(in srgb, var(--card-background-color, var(--ha-card-background)) 85%, transparent); padding: 0 6px; border-radius: 4px; pointer-events: none; }
   .chart .mark.below { transform: translateY(2px); }
+  .chart .mark.pre { border-left: 3px solid var(--warning-color); font-weight: 400; }
   .chart .time { position: absolute; bottom: -20px; font-size: 0.75rem; color: var(--secondary-text-color); }
   .chart .t0 { left: 0; }
   .chart .t1 { right: 0; }
+  .chart .time.now { transform: translateX(-50%); }
+  .chart .now-dot { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--primary-color); box-shadow: 0 0 0 2px var(--card-background-color, var(--ha-card-background)); pointer-events: none; }
+  .chart .fc-arrow { position: absolute; right: -2px; transform: translateY(-50%); font-size: 0.9rem; line-height: 1; color: color-mix(in srgb, var(--primary-color) 60%, transparent); pointer-events: none; }
   .chart-wrap { padding-bottom: 20px; }
   .actions { display: flex; gap: 12px; flex-wrap: wrap; }
   .actions:empty { display: none; }
@@ -606,6 +938,8 @@ const STYLE = `
   .end { display: flex; justify-content: flex-end; border-top: 1px solid var(--divider-color); padding-top: 8px; }
   .finish { min-height: 44px; border-radius: 12px; background: none; color: var(--secondary-text-color); font-size: 0.95rem; padding: 0 12px; text-decoration: underline; text-underline-offset: 3px; }
   .timer { display: grid; gap: 12px; }
+  .settings { display: grid; gap: 12px; }
+  .settings .primary { width: 100%; }
   .timer .bar-row { display: flex; align-items: center; gap: 12px; }
   .timer-toggle { min-height: 44px; border-radius: 12px; background: none; padding: 0 8px 0 0; display: inline-flex; align-items: center; gap: 8px; font-size: 0.95rem; color: var(--secondary-text-color); }
   .timer-toggle .chev { display: inline-block; transition: transform 0.2s ease; }
@@ -661,6 +995,24 @@ class InkbirdCookCard extends HTMLElement {
     this._suppressClick = null; // the click after a hold that repeated
     this._windowOn = false; // window-level end-of-gesture listeners registered
     this._timerOpen = false;
+    // Chart tween (_chartAnimate): the model shown (final), when, the frame
+    // on screen mid-tween, the running tween and its animation frame.
+    this._chartNext = null;
+    this._chartShown = null;
+    this._chartShownAt = 0;
+    this._chartCur = null;
+    this._chartTween = null;
+    this._chartRaf = null;
+    this._chartRoot = null;
+    this._chartPlan = "";
+    this._chartStepBound = () => this._chartStep();
+    this._settingsOpen = false; // running custom cook: settings section
+    this._custom = null; // last custom settings (websocket session, deg C)
+    this._selEdited = false; // custom values changed in the form since the prefill
+    this._edit = null; // its edited values (display unit), null = unchanged
+    this._editVer = 0; // counts edits (one made while Apply runs is kept)
+    this._editBase = null; // running values when the edit copy was taken
+    this._axisEnd = null; // right end of the chart while a forecast is missing
     this._timerMin = null; // duration picked in the card (minutes), null = entity's
     // A pointer released or cancelled anywhere (outside the card, over a
     // replaced node) still ends the gesture.
@@ -731,6 +1083,7 @@ class InkbirdCookCard extends HTMLElement {
     if (this._timer) clearInterval(this._timer);
     this._timer = null;
     this._setTick(false);
+    this._chartStop();
     this._stopRepeat();
     this._endGesture();
   }
@@ -824,9 +1177,16 @@ class InkbirdCookCard extends HTMLElement {
     if (startKey !== this._sessionKey) {
       this._sessionKey = startKey;
       this._session = null;
+      // A new cook starts with its settings collapsed and unedited.
+      this._settingsOpen = false;
+      this._edit = null;
+      this._axisEnd = null;
       this._curve = [];
       this._curveKey = startKey;
       if (startKey) this._loadSession(startKey);
+      // No cook (first view, a cook ended): the custom settings, which a
+      // cook may just have changed.
+      else if (this._hass.callWS) this._fetchSession(null);
     }
     const temp = this._st("sensor.temperature");
     if (startKey && temp && temp !== this._lastTempState) {
@@ -844,18 +1204,33 @@ class InkbirdCookCard extends HTMLElement {
     }
   }
 
-  _loadSession(startKey) {
-    const hass = this._hass;
-    const target = this._target();
-    hass
-      .callWS({ type: `${DOMAIN}/session`, ...target })
+  _fetchSession(startKey) {
+    this._hass
+      .callWS({ type: `${DOMAIN}/session`, ...this._target() })
       .then((res) => {
+        // The last custom settings (deg C; integration store, per device).
+        if (res && "custom" in res) {
+          this._custom = res.custom || null;
+          // No cook, "Eigene" already picked and nothing being edited (e.g.
+          // the form of the last start, changed since by update_cook): the
+          // stored settings again.
+          const p = this._presets;
+          if (startKey === null && p && this._sel.food === p.custom_index && !this._selEdited) {
+            this._prefillCustom({ ...this._formUnits(), t: this._loc().t });
+            this._render();
+          }
+        }
         if (this._sessionKey === startKey) {
           this._session = res && res.session;
           this._render();
         }
       })
       .catch(() => {});
+  }
+
+  _loadSession(startKey) {
+    const hass = this._hass;
+    this._fetchSession(startKey);
     const tempId = this._ents().ids["sensor.temperature"];
     if (!tempId) return;
     hass
@@ -1017,6 +1392,9 @@ class InkbirdCookCard extends HTMLElement {
     switch (action) {
       case "food": {
         const index = Number(value);
+        // Picking "Eigene": the last custom settings (not while it is
+        // already picked - values being edited stay).
+        if (p && index === p.custom_index && sel.food !== index) this._prefillCustom(units);
         sel.food = index;
         sel.doneness = initialDoneness(p && p.foods[index]);
         break;
@@ -1025,31 +1403,36 @@ class InkbirdCookCard extends HTMLElement {
         // Remembered only when a cook is started with it (_start).
         sel.doneness = Number(value);
         break;
-      case "target": {
-        const range = customMode(sel) === "range";
-        const min = range ? sel.low + 1 : lim.min;
-        sel.target = Math.min(lim.max, Math.max(min, sel.target + Number(value)));
-        this._say = `${range ? units.t.high : units.t.target} ${sel.target}${NB}${units.unit}`;
+      case "target":
+      case "mode":
+      case "low":
+        this._adjust(sel, action, value, units, lim);
+        this._selEdited = true;
         break;
-      }
       case "low-toggle":
         return this._onAction("mode", customMode(sel) === "range" ? "target" : "range");
-      case "mode": {
-        const from = customMode(sel);
-        if (!["target", "range", "low"].includes(value) || value === from) break;
-        if (from === "target") sel.low = Math.max(lim.min, sel.target - lim.gap);
-        if (value === "range" && sel.low >= sel.target) sel.target = Math.min(lim.max, sel.low + 1);
-        if (value === "range" && sel.low >= sel.target) sel.low = sel.target - 1;
-        sel.mode = value;
-        delete sel.lowOn;
+      case "settings-toggle":
+        // Opened: the running values again (an unsent edit is dropped).
+        this._settingsOpen = !this._settingsOpen;
+        this._edit = null;
+        break;
+      case "edit-target":
+      case "edit-mode":
+      case "edit-low":
+      case "edit-pre": {
+        // The first change takes a copy of the running values (and keeps
+        // them as the base Apply compares with, so a change made elsewhere
+        // meanwhile is not reverted); renders show the copy, never wipe it.
+        if (!this._edit) this._editBase = this._runningSettings();
+        const edit = this._edit || { ...this._editBase };
+        if (action === "edit-pre") edit.pre = Number(value);
+        else this._adjust(edit, action.slice(5), value, units, lim);
+        this._edit = edit;
+        this._editVer++;
         break;
       }
-      case "low": {
-        const max = customMode(sel) === "low" ? lim.max : sel.target - 1;
-        sel.low = Math.min(max, Math.max(lim.min, sel.low + Number(value)));
-        this._say = `${units.t.low} ${sel.low}${NB}${units.unit}`;
-        break;
-      }
+      case "edit-apply":
+        return this._applySettings();
       case "timer-toggle":
         this._timerOpen = !this._timerOpen;
         break;
@@ -1070,12 +1453,14 @@ class InkbirdCookCard extends HTMLElement {
       }
       case "pre":
         sel.pre = Number(value);
+        this._selEdited = true;
         break;
       case "oven-input":
         // Typed into the start form: the focused field's part is kept, the
         // Start button is updated.
         sel.oven = bad ? "" : String(value ?? "");
         sel.ovenBad = bad;
+        this._selEdited = true;
         break;
       case "oven":
         return this._setOven(bad ? null : ovenInput(value, units.ovenUnit), el);
@@ -1097,13 +1482,87 @@ class InkbirdCookCard extends HTMLElement {
     return undefined;
   }
 
+  // The start form's custom values from the stored settings (deg C, from
+  // the integration), in the display units; the defaults without them.
+  // Pre-alarm in target mode only.
+  _prefillCustom(units) {
+    this._selEdited = false;
+    const c = this._custom;
+    const lim = LIMITS[units.unit];
+    const sel = this._sel;
+    const show = (v) => (v === null || v === undefined ? null : Math.round(units.unit === "°F" ? cToF(v) : v));
+    if (!c || !["target", "range", "low"].includes(c.mode)) {
+      Object.assign(sel, { mode: "target", target: lim.def, low: lim.def - lim.gap, pre: 0, oven: "", ovenBad: false });
+      return;
+    }
+    const target = show(c.target) ?? lim.def;
+    let low = show(c.low) ?? target - lim.gap;
+    if (c.mode === "range" && low >= target) low = target - 1;
+    const oven = c.oven_temperature ? Math.round(units.ovenUnit === "°F" ? cToF(c.oven_temperature) : c.oven_temperature) : "";
+    Object.assign(sel, {
+      mode: c.mode,
+      target: Math.min(lim.max, Math.max(lim.min, target)),
+      low: Math.min(lim.max, Math.max(lim.min, low)),
+      pre: c.mode === "target" && PRE_ALARMS.includes(c.pre_alarm) ? c.pre_alarm : 0,
+      oven: String(oven),
+      ovenBad: false,
+    });
+    delete sel.lowOn;
+  }
+
+  // Stepper and mode changes of the custom values (start form or running
+  // settings): target above the lower limit in range mode, lower limit
+  // below the target unless it is alone.
+  _adjust(sel, action, value, units, lim) {
+    if (action === "target") {
+      const range = customMode(sel) === "range";
+      const min = range ? sel.low + 1 : lim.min;
+      sel.target = Math.min(lim.max, Math.max(min, sel.target + Number(value)));
+      this._say = `${range ? units.t.high : units.t.target} ${sel.target}${NB}${units.unit}`;
+    } else if (action === "mode") {
+      const from = customMode(sel);
+      if (!["target", "range", "low"].includes(value) || value === from) return;
+      if (from === "target") sel.low = Math.max(lim.min, sel.target - lim.gap);
+      if (value === "range" && sel.low >= sel.target) sel.target = Math.min(lim.max, sel.low + 1);
+      if (value === "range" && sel.low >= sel.target) sel.low = sel.target - 1;
+      sel.mode = value;
+      delete sel.lowOn;
+    } else if (action === "low") {
+      const max = customMode(sel) === "low" ? lim.max : sel.target - 1;
+      sel.low = Math.min(max, Math.max(lim.min, sel.low + Number(value)));
+      this._say = `${units.t.low} ${sel.low}${NB}${units.unit}`;
+    }
+  }
+
+  // update_cook with the changed settings. On success the section closes
+  // and "Applied" is announced, unless it was edited again while the call
+  // ran (that edit stays); the session is re-read (its pre-alarm).
+  async _applySettings() {
+    const edit = this._edit;
+    if (!edit) return;
+    const { unit } = this._formUnits();
+    const data = updatePayload(edit, unit, this._editBase);
+    if (!Object.keys(data).length) return;
+    const ver = this._editVer;
+    const ok = await this._call(DOMAIN, "update_cook", data, this._target());
+    if (ok && this._editVer === ver) {
+      this._edit = null;
+      this._settingsOpen = false;
+      this._say = this._loc().t.applied;
+    }
+    if (ok && this._sessionKey) this._fetchSession(this._sessionKey);
+    this._render();
+  }
+
   async _start() {
     const { unit, ovenUnit } = this._formUnits();
     const data = startPayload(this._sel, this._presets, unit, ovenUnit);
     if (!data) return;
     const food = this._presets.foods[this._sel.food];
     if (food && data.doneness !== undefined) storeDoneness(food.key, data.doneness);
-    await this._call(DOMAIN, "start_cook", data, this._target());
+    // Started: the form is no edit any more (the stored custom settings
+    // are taken again when they change, e.g. by update_cook).
+    if (await this._call(DOMAIN, "start_cook", data, this._target())) this._selEdited = false;
   }
 
   // Timer duration limits (minutes) of the number entity.
@@ -1230,6 +1689,7 @@ class InkbirdCookCard extends HTMLElement {
     const root = this.shadowRoot;
     if (!root) return;
     this._renderDom(root);
+    this._chartAnimate(root);
     // Live region: frame-level node, never inside a replaced part; its text
     // is set here, not in the markup (a change does not rebuild anything).
     const live = typeof root.querySelector === "function" ? root.querySelector("[data-live]") : null;
@@ -1261,7 +1721,10 @@ class InkbirdCookCard extends HTMLElement {
           skipped = true; // updated on the next render after focus / gesture ends
           continue;
         }
-        el.innerHTML = markup;
+        // Same structure: values updated in place (text, attributes), the
+        // nodes stay - replacing them above the viewport moved the page on
+        // WebKit (no scroll anchoring). Else replaced.
+        if (!morphPart(el, markup)) el.innerHTML = markup;
         this._parts[key] = markup;
       }
       if (ok) {
@@ -1291,6 +1754,7 @@ class InkbirdCookCard extends HTMLElement {
     const running = known(this._st("sensor.cook_start"));
     let body = "";
     this._timerTicking = false;
+    this._chartNext = null; // set by _chartHtml when the chart is shown
     if (!online) body = part("offline", this._offlineHtml(running));
     else if (running) body = this._runningHtml(temp, part, loc);
     else body = `${this._idleHtml(part, loc)}${this._timerHtml(part, loc, true)}`;
@@ -1394,30 +1858,33 @@ class InkbirdCookCard extends HTMLElement {
     return `<div class="stepper" role="group" aria-label="${esc(label)}">${btn(-5)}${btn(-1)}${part(`${action}-val`, `<span class="val">${esc(value)}</span>`)}${btn(1)}${btn(5)}</div>`;
   }
 
-  _customHtml(part, loc) {
+  // sel: the values (start form or running settings); prefix: of the
+  // actions and parts ("edit-" in the running view).
+  _customHtml(part, loc, sel = this._sel, prefix = "") {
     const { t } = loc;
     const { unit } = this._formUnits(loc);
-    const sel = this._sel;
     const mode = customMode(sel);
     const modes = [
       ["target", t.modeTarget],
       ["range", t.modeRange],
       ["low", t.modeLow],
     ]
-      .map(([m, name]) => `<button class="chip small${m === mode ? " sel" : ""}" data-action="mode" data-value="${m}" aria-pressed="${m === mode}"><span class="c">${name}</span></button>`)
+      .map(([m, name]) => `<button class="chip small${m === mode ? " sel" : ""}" data-action="${prefix}mode" data-value="${m}" aria-pressed="${m === mode}"><span class="c">${name}</span></button>`)
       .join("");
     const pres = PRE_ALARMS.map((v) => {
       const shown = unit === "°F" ? PRE_ALARM_F[v] : v;
-      return `<button class="chip small${v === sel.pre ? " sel" : ""}" data-action="pre" data-value="${v}" aria-pressed="${v === sel.pre}"><span class="c">${v ? `${shown} ${unit}` : t.off}</span></button>`;
+      return `<button class="chip small${v === sel.pre ? " sel" : ""}" data-action="${prefix}pre" data-value="${v}" aria-pressed="${v === sel.pre}"><span class="c">${v ? `${shown} ${unit}` : t.off}</span></button>`;
     }).join("");
     // Range: the upper value is a limit, not a target.
     const high = mode === "range" ? t.high : t.target;
     const target =
-      mode === "low" ? "" : `<div><div class="label">${high}</div>${this._stepperHtml(part, "target", high, `${sel.target} ${unit}`, unit)}</div>`;
-    const low = mode === "target" ? "" : `<div><div class="label">${t.low}</div>${this._stepperHtml(part, "low", t.low, `${sel.low} ${unit}`, unit)}</div>`;
-    const pre = mode === "low" ? "" : `<div><div class="label">${t.preAlarm}</div>${part("pre", `<div class="chips">${pres}</div>`)}</div>`;
+      mode === "low" ? "" : `<div><div class="label">${high}</div>${this._stepperHtml(part, `${prefix}target`, high, `${sel.target} ${unit}`, unit)}</div>`;
+    const low = mode === "target" ? "" : `<div><div class="label">${t.low}</div>${this._stepperHtml(part, `${prefix}low`, t.low, `${sel.low} ${unit}`, unit)}</div>`;
+    // Pre-alarm with a target alone only: the Inkbird app turns it off with
+    // a lower limit (INT11iCustomPresetActivity, switchLowTemp/switchPreAlarm).
+    const pre = mode !== "target" ? "" : `<div><div class="label">${t.preAlarm}</div>${part(`${prefix}pre`, `<div class="chips">${pres}</div>`)}</div>`;
     return `<div class="options">
-      <div><div class="label">${t.mode}</div>${part("mode", `<div class="chips">${modes}</div>`)}</div>
+      <div><div class="label">${t.mode}</div>${part(`${prefix}mode`, `<div class="chips">${modes}</div>`)}</div>
       ${target}${low}${pre}
     </div>`;
   }
@@ -1457,6 +1924,47 @@ class InkbirdCookCard extends HTMLElement {
     return `<div class="timer">${head}
       ${stepper}
       ${part("timer-buttons", buttons)}
+    </div>`;
+  }
+
+  // Settings of the running cook as they are now (display unit of the target
+  // number): mode, target, lower limit, pre-alarm.
+  _runningSettings(loc = this._loc()) {
+    const unit = this._unit("number.target_temperature", loc);
+    const lim = LIMITS[unit];
+    const state = (this._st("select.alarm_mode") || {}).state;
+    const mode = ["target", "range", "low"].includes(state) ? state : "target";
+    const round = (v) => (v === null ? null : Math.round(v));
+    const target = round(num(this._st("number.target_temperature"))) ?? lim.def;
+    let low = round(convertTemp(num(this._st("number.low_temperature")), this._unit("number.low_temperature", loc), unit));
+    if (low === null || (mode !== "low" && low >= target)) low = Math.max(lim.min, target - lim.gap);
+    return { mode, target, low, pre: mode === "low" ? 0 : preAlarmKey(this._st("select.pre_alarm"), this._session) };
+  }
+
+  // Values shown in the settings: the edited copy once something changed
+  // (kept across renders), else the running values.
+  _editSel() {
+    return this._edit || this._runningSettings();
+  }
+
+  // Collapsible settings of a running custom cook (like the timer): the
+  // start form's controls, prefilled; Apply sends update_cook (no new cook).
+  _settingsHtml(part, loc, food, mode) {
+    const p = this._presets;
+    // Briefly unknown food, presets or mode: hidden, an edit is kept (it is
+    // dropped only with a new cook, _sync).
+    const custom = p && known(food) && p.foods[p.custom_index] && food.state === p.foods[p.custom_index].key;
+    if (!custom || !["target", "range", "low"].includes(mode)) return "";
+    const { t } = loc;
+    const head = `<button class="timer-toggle" data-action="settings-toggle" aria-expanded="${this._settingsOpen}"><span class="chev" aria-hidden="true">›</span>${t.settings}</button>`;
+    if (!this._settingsOpen) return `<div class="settings">${head}</div>`;
+    const edit = this._editSel();
+    const { unit } = this._formUnits(loc);
+    const changed = !!this._edit && Object.keys(updatePayload(this._edit, unit, this._editBase)).length > 0;
+    const ready = changed && !this._busy;
+    return `<div class="settings">${head}
+      ${this._customHtml(part, loc, edit, "edit-")}
+      ${part("edit-apply", `<button class="primary" data-action="edit-apply"${ready ? "" : " disabled"}>${t.apply}</button>`)}
     </div>`;
   }
 
@@ -1504,12 +2012,14 @@ class InkbirdCookCard extends HTMLElement {
         <div class="ends"><span>${f(start)} ${tempUnit}</span><span class="pct">${pct === null ? "—" : `${f(pct)} %`}</span><span>${f(goal)} ${tempUnit}</span></div>
       </div>`;
 
+    const etaSt = this._st("sensor.cook_eta");
     const ev = etaView(
-      this._ents().ids["sensor.cook_eta"] ? this._st("sensor.cook_eta") || { state: "unknown" } : undefined,
+      this._ents().ids["sensor.cook_eta"] ? etaSt || { state: "unknown" } : undefined,
       this._st("sensor.cook_finish"),
       Date.now(),
       loc,
-      tempUnit
+      tempUnit,
+      goal
     );
     let eta = "";
     // ETA state for the live region and the chart's text alternative: the
@@ -1518,11 +2028,15 @@ class InkbirdCookCard extends HTMLElement {
     if (mode !== "low" && ev.done) {
       eta = `<div class="eta"><div class="wide"><div class="label">${t.status}</div><div class="v">${esc(ev.done)}</div></div></div>`;
       etaState = ev.done;
+    } else if (mode !== "low" && ev.unreachable) {
+      // Instead of a finish: the goal may not be reached (≈ asymptote).
+      eta = `<div class="eta"><div class="wide"><div class="label">${t.status}</div><div class="v unreachable">${esc(ev.unreachable)}</div></div></div>`;
+      etaState = ev.unreachable;
     } else if (mode !== "low") {
       // Note ("(ab +6 °C)", "(mit Garraum)") on its own small line, unbroken.
       eta = `<div class="eta">
         <div><div class="label">${t.finishAt}</div><div class="v">${ev.finish}</div></div>
-        <div><div class="label">${t.remaining}</div><div class="v">${ev.left}</div>${ev.note ? `<div class="note">${ev.note}</div>` : ""}</div>
+        <div><div class="label">${t.remaining}</div><div class="v">${ev.left}</div>${ev.note || ev.reserve ? `<div class="note"${ev.note ? "" : ' aria-hidden="true"'}>${ev.note || NB}</div>` : ""}</div>
         ${ev.hint ? `<div class="hint">${ev.hint}</div>` : ""}
       </div>`;
       etaState = ev.finish !== "—" ? `${t.finishAt} ${ev.finish}` : ev.left !== "—" ? ev.left : "";
@@ -1549,78 +2063,297 @@ class InkbirdCookCard extends HTMLElement {
     // low-emphasis text button at the very end, apart from the controls.
     const alarm = ALARM_KEYS.some((k) => (this._st(k) || {}).state === "on");
     const actions = `<div class="actions">${alarm ? `<button class="alarm" data-action="mute">${t.mute}</button>` : ""}</div>`;
+    const chartTarget = convertTemp(target, unit, tempUnit);
+    const preKey = preAlarmKey(this._st("select.pre_alarm"), this._session);
     const marks = {
       mode,
-      target: convertTemp(target, unit, tempUnit),
+      target: chartTarget,
       low: convertTemp(low, unit, tempUnit),
+      pre: mode === "target" && preKey && chartTarget !== null ? chartTarget - preAlarmDelta(preKey, tempUnit) : null,
+      forecast: mode === "low" ? [] : forecastPoints(etaSt, tempUnit),
     };
+    // Keep the forecast's right end while the estimate briefly gives way to
+    // stall / estimating, so the time axis does not jump back and forth;
+    // dropped when done or in lower-limit-only mode.
+    const etaNow = etaSt && etaSt.state;
+    if (marks.forecast.length) this._axisEnd = marks.forecast[marks.forecast.length - 1][0];
+    else if (etaNow !== "stall" && etaNow !== "estimating") this._axisEnd = null;
+    marks.axisEnd = this._axisEnd;
+    // The "now" dot only while the cook is not done.
+    marks.done = etaNow === "done";
 
     return `<div class="run">
       <div class="left">
         ${part("what", `<div class="what"><div class="food">${esc(foodName)}${pill}</div><div class="sub">${parts.join(" · ")}</div></div>`)}
-        ${part("progress", progress)}${part("eta", eta)}${part("oven", oven)}${part("actions", actions)}${this._timerHtml(part, loc, false)}${part("error", this._errorHtml())}
+        ${part("progress", progress)}${part("eta", eta)}${part("oven", oven)}${part("actions", actions)}${this._settingsHtml(part, loc, food, mode)}${this._timerHtml(part, loc, false)}${part("error", this._errorHtml())}
       </div>
       ${part("chart", this._chartHtml(goal, loc, tempUnit, { ...marks, summary: [cur === null ? "" : `${f(cur, 1)}${NB}${tempUnit}`, parts[parts.length - 1], etaState].filter(Boolean).join(", ") }))}
     </div>
     ${part("finish", `<div class="end"><button class="finish" data-action="finish">${t.finish}</button></div>`)}`;
   }
 
-  // marks: { mode, target, low } in the chart unit. target mode: dashed goal
-  // line labelled with its value; range: shaded band low..target; low only:
-  // dashed lower-limit line. No value axis (no number reads like a target).
+  // marks: { mode, target, low, pre, forecast } in the chart unit. target
+  // mode: dashed goal line labelled with its value, and a thin warning-
+  // coloured dashed line at the pre-alarm (pre: its value, null = off);
+  // range: shaded band low..target; low only: dashed lower-limit line.
+  // forecast: [[ms, value], ...], a thinner dashed continuation of the curve
+  // to the finish (the time axis then ends there). No value axis (no number
+  // reads like a target).
   _chartHtml(goal, loc, unit = loc.unit, marks = { mode: "target", target: goal, low: null }) {
     const { t } = loc;
     const start = this._st("sensor.cook_start");
     const t0 = Date.parse(start ? start.state : "");
     const pts = this._curve.filter((p) => p[0] >= t0 - 60000);
+    this._chartNext = null;
     if (!Number.isFinite(t0) || !pts.length) return `<div class="chart-wrap"><div class="chart"></div></div>`;
-    // Right end: now to the minute, or the newest point. A tick-only render
-    // (device timer, every second) gives the same markup: no redraw.
-    const t1 = Math.max(Math.floor(Date.now() / 60000) * 60000, pts[pts.length - 1][0]);
+    // Right end: now to the minute, or the newest point; with a forecast its
+    // end (the finish). A tick-only render (device timer, every second)
+    // gives the same markup: no redraw.
+    // Capped at FORECAST_SPAN x the elapsed time after now (at least
+    // FORECAST_MIN_MS); marks.axisEnd keeps it while a forecast is missing.
+    const forecast = marks.forecast || [];
+    const nowMin = Math.floor(Date.now() / 60000) * 60000;
+    const end = forecast.length ? forecast[forecast.length - 1][0] : marks.axisEnd || -Infinity;
+    const span = Math.max(FORECAST_MIN_MS, FORECAST_SPAN * (nowMin - t0));
+    const cap = nowMin + Math.floor(span / 60000) * 60000; // whole minutes
+    const t1 = Math.max(nowMin, pts[pts.length - 1][0], Math.min(end, cap));
+    // Capped forecast: the right label names the finish ("→ 21:40") and an
+    // arrow ends the cut dashed line, so the edge is not read as the finish.
+    const capped = forecast.length > 0 && end > t1;
     const f = (v) => fmt(v, 0, loc);
     const range = marks.mode === "range" && marks.low !== null && marks.target !== null;
     const lowOnly = marks.mode === "low" && marks.low !== null;
     const lineValue = range ? null : lowOnly ? marks.low : marks.mode === "low" ? null : goal;
-    const g = curveGeometry(pts, t0, t1, lineValue, range ? [marks.target, marks.low] : []);
-    const dashed = (y) =>
-      `<line x1="0" x2="${CHART_W}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--secondary-text-color)" stroke-width="1.5" stroke-dasharray="6 5" vector-effect="non-scaling-stroke"></line>`;
-    // Label just above the line (below it when the line is at the very top).
-    // At the left edge (CSS), away from the live end of the curve.
-    const label = (y, text) => {
-      const pct = (y / CHART_H) * 100;
-      return `<span class="mark${pct < 12 ? " below" : ""}" style="top:${pct.toFixed(1)}%">${text}</span>`;
+    // Pre-alarm: target mode only, below a known goal.
+    const pre = marks.mode === "target" && lineValue !== null && marks.pre !== null && marks.pre !== undefined ? marks.pre : null;
+    const tailPts = reanchorForecast(forecast, pts[pts.length - 1]);
+    let extra = range ? [marks.target, marks.low] : pre !== null ? [pre] : [];
+    let g = curveGeometry(pts, t0, t1, lineValue, extra, tailPts);
+    if (pre !== null && (g.goalY / CHART_H) * 100 < LABEL_PCT + 1) {
+      // Room for the target label above its line (the pre-alarm's goes
+      // below its own): a value above the goal widens the scale.
+      extra = [pre, lineValue + (g.hi - g.lo) * 0.2];
+      g = curveGeometry(pts, t0, t1, lineValue, extra, tailPts);
+    }
+    // Labels: target and pre-alarm - the target label above, the
+    // pre-alarm's below its line, so neither sits in the gap reading like
+    // the other's. At the left edge (CSS), away from the live end.
+    const labelSpecs = [];
+    if (range) labelSpecs.push({ kind: "band", side: "" });
+    else if (g.goalY !== null) labelSpecs.push({ kind: "goal", side: pre !== null ? "above" : "" });
+    if (pre !== null) labelSpecs.push({ kind: "pre", side: "below" });
+    const model = {
+      t0,
+      t1,
+      lo: g.lo,
+      hi: g.hi,
+      pts,
+      tail: tailPts,
+      goal: lineValue,
+      extra,
+      range,
+      pre: pre !== null,
+      capped,
+      labels: labelSpecs,
+      // The "now" dot while the cook runs (not when done).
+      dot: !marks.done,
     };
+    const frame = chartFrame(model, g);
+    model.structure = [range, pre !== null, lineValue !== null, !!g.tail, frame.nowLabel, capped, model.dot, labelSpecs.length].join("|");
+    model.head = pts[0][0];
+    // Right time label: switched at the end of a tween (_chartText).
+    model.right = capped ? `→${NB}${clock(new Date(end), loc)}` : clock(new Date(t1), loc);
+    model.sig = JSON.stringify([t1, g.lo, g.hi, lineValue, extra, pts.length, pts[0], pts[pts.length - 1], tailPts]);
+    this._chartNext = model;
+    const markLabels = frame.labels;
     let mark = "";
     let markLabel = "";
+    const labelHtml = (i, text, cls = "") => {
+      const p = markLabels[i];
+      return `<span class="mark${cls}${p.below ? " below" : ""}" style="top:${p.at.toFixed(1)}%">${text}</span>`;
+    };
+    let li = 0;
     if (range) {
-      const [yHi, yLo] = g.extraY;
-      const top = Math.min(yHi, yLo);
-      const bottom = Math.max(yHi, yLo);
+      const { top, bottom } = frame.band;
       const edge = (y) =>
         `<line class="band-edge" x1="0" x2="${CHART_W}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--success-color)" stroke-width="1" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"></line>`;
       // Success-coloured band with thin dashed edges; the curve has no fill
       // in this mode, so the two never merge (light or dark theme).
       mark = `<rect class="band" x="0" y="${top.toFixed(1)}" width="${CHART_W}" height="${Math.max(1, bottom - top).toFixed(1)}" fill="color-mix(in srgb, var(--success-color) 22%, transparent)" stroke="none"></rect>${edge(top)}${edge(bottom)}`;
-      markLabel = label(top, `${t.range} ${f(marks.low)}–${f(marks.target)} ${unit}`);
+      markLabel = labelHtml(li++, `${t.range} ${f(marks.low)}–${f(marks.target)} ${unit}`);
     } else if (g.goalY !== null) {
-      mark = dashed(g.goalY);
+      mark = `<line class="goal" x1="0" x2="${CHART_W}" y1="${g.goalY.toFixed(1)}" y2="${g.goalY.toFixed(1)}" stroke="var(--secondary-text-color)" stroke-width="1.5" stroke-dasharray="6 5" vector-effect="non-scaling-stroke"></line>`;
       // Range with unknown upper value: this line is the lower limit.
       const name = lowOnly || marks.mode === "range" ? t.low : t.target;
-      markLabel = label(g.goalY, `${name} ${f(lineValue)} ${unit}`);
+      markLabel = labelHtml(li++, `${name} ${f(lineValue)} ${unit}`);
     }
-    const area = range ? "" : `<path d="${g.area}" fill="color-mix(in srgb, var(--primary-color) 14%, transparent)" stroke="none"></path>`;
+    if (pre !== null) {
+      const y = g.extraY[0];
+      mark += `<line class="pre" x1="0" x2="${CHART_W}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--warning-color)" stroke-width="1" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"></line>`;
+      markLabel += labelHtml(li++, `${t.preAlarm} ${f(pre)} ${unit}`, " pre");
+    }
+    const area = range ? "" : `<path class="area" d="${g.area}" fill="color-mix(in srgb, var(--primary-color) 14%, transparent)" stroke="none"></path>`;
+    // Forecast: same colour, thinner, dashed and faded - below the measured line.
+    const tail = g.tail
+      ? `<path class="forecast" d="${g.tail}" fill="none" stroke="color-mix(in srgb, var(--primary-color) 60%, transparent)" stroke-width="1.5" stroke-dasharray="5 5" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"></path>`
+      : "";
+    // "now" at the boundary of measured and forecast curve: a short tick on
+    // the axis, its word only where it does not meet the time labels.
+    let nowTick = "";
+    let nowLabel = "";
+    if (g.tail && g.nowX !== null) {
+      nowTick = `<line class="now" x1="${g.nowX.toFixed(1)}" x2="${g.nowX.toFixed(1)}" y1="${CHART_H - 8}" y2="${CHART_H}" stroke="var(--secondary-text-color)" stroke-width="1.5" vector-effect="non-scaling-stroke"></line>`;
+      if (frame.nowLabel) nowLabel = `<span class="time now" style="left:${frame.nowPct.toFixed(1)}%">${t.now}</span>`;
+    }
+    const arrow = frame.arrowPct !== null ? `<span class="fc-arrow" aria-hidden="true" style="top:${frame.arrowPct.toFixed(1)}%">→</span>` : "";
+    // "Now" dot on the newest measured point (where the dashed forecast
+    // starts): HTML over the chart, the SVG is stretched (preserveAspectRatio
+    // none) and would make a circle an ellipse.
+    const dot = model.dot ? `<span class="now-dot" aria-hidden="true" style="left:${frame.dotPct[0].toFixed(2)}%;top:${frame.dotPct[1].toFixed(2)}%"></span>` : "";
+    const right = model.right;
     const alt = esc([t.chart, marks.summary].filter(Boolean).join(": "));
     return `<div class="chart-wrap"><div class="chart" role="img" aria-label="${alt}">
       <svg viewBox="0 0 ${CHART_W} ${CHART_H}" preserveAspectRatio="none" aria-hidden="true">
         <line x1="0" x2="${CHART_W}" y1="${CHART_H}" y2="${CHART_H}" stroke="var(--divider-color)" stroke-width="1" vector-effect="non-scaling-stroke"></line>
         ${mark}
         ${area}
-        <path d="${g.line}" fill="none" stroke="var(--primary-color)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"></path>
+        ${tail}${nowTick}
+        <path class="line" d="${g.line}" fill="none" stroke="var(--primary-color)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"></path>
       </svg>
-      ${markLabel}
-      <span class="time t0">${clock(new Date(t0), loc)}</span><span class="time t1">${clock(new Date(t1), loc)}</span>
+      ${markLabel}${nowLabel}${dot}
+      <span class="time t0">${clock(new Date(t0), loc)}</span><span class="time t1${capped ? " capped" : ""}">${right}</span>${arrow}
     </div></div>`;
   }
+
+  // ---------------------------------------------------------- chart tween
+
+  // After a render: a changed chart glides from what is shown (mid-tween:
+  // the current frame) to the new model; see chartTweenPlan for when not.
+  // One requestAnimationFrame loop per card, stopped when done. Returns the
+  // plan (tests).
+  _chartAnimate(root) {
+    const next = this._chartNext;
+    const now = Date.now();
+    const raf = globalThis.requestAnimationFrame;
+    const reduced = !!(globalThis.matchMedia && globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    const hidden = typeof document !== "undefined" && document.hidden === true;
+    let plan = chartTweenPlan(this._chartShown, next, { now, shownAt: this._chartShownAt, reduced, hidden });
+    if (plan === "animate" && typeof raf !== "function") plan = "reduced";
+    this._chartPlan = plan;
+    if (plan === "same") return plan;
+    const from = this._chartCur || this._chartShown;
+    this._chartShown = next;
+    this._chartShownAt = now;
+    if (plan !== "animate") {
+      this._chartStop();
+      return plan;
+    }
+    this._chartRoot = root;
+    this._chartTween = { from, to: next, start: now };
+    this._chartCur = from;
+    this._chartApply(from); // first frame at once: no flash of the new state
+    this._chartText(from.right); // the old time label until the end
+    if (!this._chartRaf) this._chartRaf = raf(this._chartStepBound);
+    return plan;
+  }
+
+  _chartStep() {
+    this._chartRaf = null;
+    const tw = this._chartTween;
+    if (!tw) return;
+    const k = Math.min(1, (Date.now() - tw.start) / CHART_TWEEN_MS);
+    const m = k >= 1 ? tw.to : tweenChart(tw.from, tw.to, ease(k));
+    this._chartCur = k >= 1 ? null : m;
+    this._chartApply(m);
+    if (k >= 1) {
+      this._chartText(tw.to.right);
+      this._chartTween = null;
+      return;
+    }
+    const raf = globalThis.requestAnimationFrame;
+    // (disconnectedCallback stops the loop.)
+    if (typeof raf === "function") this._chartRaf = raf(this._chartStepBound);
+  }
+
+  _chartStop() {
+    if (this._chartRaf && typeof globalThis.cancelAnimationFrame === "function") globalThis.cancelAnimationFrame(this._chartRaf);
+    this._chartRaf = null;
+    this._chartTween = null;
+    this._chartCur = null;
+  }
+
+  // Right time label (the finish or the axis end): the old one while the
+  // chart glides, the new one at its end - not a jump at frame 0.
+  _chartText(text) {
+    const root = this._chartRoot;
+    const host = root && typeof root.querySelector === "function" ? root.querySelector('ib-part[data-part="chart"]') : null;
+    const el = host && typeof host.querySelector === "function" ? host.querySelector(".time.t1") : null;
+    if (el && text !== undefined && el.textContent !== text) el.textContent = text;
+  }
+
+  // Writes one frame into the chart's elements (attributes and positions
+  // only; the markup of the part stays the final one).
+  _chartApply(m) {
+    const root = this._chartRoot;
+    const host = root && typeof root.querySelector === "function" ? root.querySelector('ib-part[data-part="chart"]') : null;
+    if (!host || typeof host.querySelector !== "function" || !m) return;
+    const g = chartGeometry(m);
+    if (!g) return;
+    const fr = chartFrame(m, g);
+    const q = (sel) => host.querySelector(sel);
+    const set = (el, attrs) => {
+      if (!el) return;
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    };
+    set(q("path.line"), { d: g.line });
+    set(q("path.area"), { d: g.area });
+    set(q("path.forecast"), { d: g.tail });
+    if (g.goalY !== null) set(q("line.goal"), { y1: g.goalY.toFixed(1), y2: g.goalY.toFixed(1) });
+    if (m.pre) set(q("line.pre"), { y1: g.extraY[0].toFixed(1), y2: g.extraY[0].toFixed(1) });
+    if (m.range && fr.band) {
+      set(q("rect.band"), { y: fr.band.top.toFixed(1), height: Math.max(1, fr.band.bottom - fr.band.top).toFixed(1) });
+      const edges = typeof host.querySelectorAll === "function" ? host.querySelectorAll("line.band-edge") : [];
+      [fr.band.top, fr.band.bottom].forEach((y, i) => set(edges[i], { y1: y.toFixed(1), y2: y.toFixed(1) }));
+    }
+    if (g.nowX !== null) set(q("line.now"), { x1: g.nowX.toFixed(1), x2: g.nowX.toFixed(1) });
+    const marks = typeof host.querySelectorAll === "function" ? host.querySelectorAll(".mark") : [];
+    fr.labels.forEach((p, i) => {
+      const el = marks[i];
+      if (!el) return;
+      el.style.top = `${p.at.toFixed(1)}%`;
+      el.classList.toggle("below", p.below);
+    });
+    const nowEl = q(".time.now");
+    if (nowEl && fr.nowPct !== null) nowEl.style.left = `${fr.nowPct.toFixed(1)}%`;
+    const arrowEl = q(".fc-arrow");
+    if (arrowEl && fr.arrowPct !== null) arrowEl.style.top = `${fr.arrowPct.toFixed(1)}%`;
+    const dotEl = q(".now-dot");
+    if (dotEl) {
+      dotEl.style.left = `${fr.dotPct[0].toFixed(2)}%`;
+      dotEl.style.top = `${fr.dotPct[1].toFixed(2)}%`;
+    }
+  }
+}
+
+// Positions of one chart frame (markup and tween): label places, band, the
+// "now" label, the arrow and the dot in % of the chart.
+function chartFrame(m, g) {
+  let band = null;
+  if (m.range) {
+    const [yHi, yLo] = g.extraY;
+    band = { top: Math.min(yHi, yLo), bottom: Math.max(yHi, yLo) };
+  }
+  const ys = { band: band && band.top, goal: g.goalY, pre: m.pre ? g.extraY[0] : null };
+  const labels = placeLabels((m.labels || []).map((l) => ({ y: ys[l.kind], side: l.side })));
+  const nowPct = g.tail && g.nowX !== null ? (g.nowX / CHART_W) * 100 : null;
+  return {
+    band,
+    labels,
+    nowPct,
+    nowLabel: nowPct !== null && nowPct > 18 && nowPct < 82,
+    arrowPct: m.capped && g.tail && g.tipY !== null ? (g.tipY / CHART_H) * 100 : null,
+    dotPct: [(g.dot[0] / CHART_W) * 100, (g.dot[1] / CHART_H) * 100],
+  };
 }
 
 // ------------------------------------------------------------ editor
@@ -1729,6 +2462,20 @@ InkbirdCookCard.logic = {
   remainingMinutes,
   historyPoints,
   curveGeometry,
+  morphPart,
+  sameShape,
+  copyValues,
+  chartGeometry,
+  placeLabels,
+  tweenPoints,
+  tweenChart,
+  chartTweenPlan,
+  ease,
+  forecastPoints,
+  reanchorForecast,
+  preAlarmKey,
+  preAlarmDelta,
+  updatePayload,
   customMode,
   storedDoneness,
   storeDoneness,

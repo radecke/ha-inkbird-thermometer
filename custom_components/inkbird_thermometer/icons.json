@@ -85,7 +85,8 @@
         "state": {
           "stall": "mdi:pause-circle-outline",
           "done": "mdi:check-circle-outline",
-          "estimating": "mdi:timer-sand"
+          "estimating": "mdi:timer-sand",
+          "unreachable": "mdi:thermometer-alert"
         }
       }
     },
@@ -106,6 +107,9 @@
   "services": {
     "start_cook": {
       "service": "mdi:pot-steam"
+    },
+    "update_cook": {
+      "service": "mdi:pencil"
     },
     "finish_cook": {
       "service": "mdi:stop-circle"

@@ -76,7 +76,8 @@ def ws_session(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """The running cooking session (None when nothing cooks)."""
+    """The running cooking session (None when nothing cooks) and the last
+    custom settings (deg C, None before the first custom cook)."""
     if (entry := _resolve_entry(hass, msg)) is None:
         connection.send_error(
             msg["id"],
@@ -84,11 +85,13 @@ def ws_session(
             "No loaded Inkbird thermometer matches; pass device_id or entity_id",
         )
         return
-    session = entry.runtime_data.session
+    coordinator = entry.runtime_data
+    session = coordinator.session
     connection.send_result(
         msg["id"],
         {
             "entry_id": entry.entry_id,
             "session": None if session is None else session.as_dict(),
+            "custom": coordinator.custom_settings,
         },
     )

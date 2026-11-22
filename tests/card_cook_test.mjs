@@ -191,6 +191,7 @@ const E = {
   "number.target_temperature": "number.grill_target",
   "number.low_temperature": "number.grill_low",
   "select.alarm_mode": "select.grill_mode",
+  "select.pre_alarm": "select.grill_pre_alarm",
   "button.mute_alarm": "button.grill_mute",
   "binary_sensor.target_reached": "binary_sensor.grill_target_reached",
   "binary_sensor.connected": "binary_sensor.grill_connected",
@@ -233,7 +234,7 @@ function makeHass(states, { history = [], omit = [], lang = "de", unit = "°C", 
     async callWS(msg) {
       hass.ws.push(msg);
       if (msg.type === "inkbird_thermometer/presets") return PRESETS;
-      if (msg.type === "inkbird_thermometer/session") return { entry_id: "e", session: { start_temperature: 20.0 } };
+      if (msg.type === "inkbird_thermometer/session") return { entry_id: "e", session: { start_temperature: 20.0 }, ...(hass.custom === undefined ? {} : { custom: hass.custom }) };
       if (msg.type === "history/history_during_period") return { [E["sensor.temperature"]]: history };
       throw new Error(`unexpected ${msg.type}`);
     },
@@ -315,19 +316,22 @@ const IDLE = {
   scenarios++;
 }
 
-// 3. Custom mode: stepper, lower limit, pre-alarm -> range payload.
+// 3. Custom mode: stepper, lower limit -> range payload; the pre-alarm
+//    exists with a target alone (hidden and sent off in range, as in the app).
 {
   const { card, hass, html } = await mount(IDLE);
   card._onAction("food", "26");
   assert.ok(html().includes("60 °C"));
   card._onAction("target", "1");
   card._onAction("target", "1");
+  card._onAction("pre", "10");
+  assert.ok(html().includes('data-action="pre"'), "pre-alarm offered in target mode");
   card._onAction("low-toggle");
   assert.equal(card._sel.low, 52);
+  assert.ok(!html().includes('data-action="pre"'), "no pre-alarm in range mode");
   card._onAction("low", "-1");
-  card._onAction("pre", "10");
   await card._onAction("start");
-  assert.deepEqual(hass.calls.at(-1).data, { food_index: 26, target: 62, mode: "range", pre_alarm: "10", low: 51 });
+  assert.deepEqual(hass.calls.at(-1).data, { food_index: 26, target: 62, mode: "range", pre_alarm: "off", low: 51 });
   // Lower limit stays below the target; the target cannot go under it.
   for (let i = 0; i < 20; i++) card._onAction("low", "1");
   assert.equal(card._sel.low, 61);
@@ -448,6 +452,9 @@ const OLD = ["sensor.cook_eta", "number.oven_temperature"];
   assert.equal(noch(r.html()), "23\u00a0min");
   assert.equal(fertig(r.html()), hhmm);
   assert.ok(!r.html().includes("(mit Garraum)"));
+  // Review S2: the note line is kept (empty) so a switch to "(Kurve)"
+  // does not move the chart.
+  assert.ok(r.html().includes('<div class="v">23\u00a0min</div><div class="note" aria-hidden="true">\u00a0</div>'), "reserved note line");
 
   // estimate, newton: small oven marker.
   r = await mount({ ...base, "sensor.cook_eta": { state: "estimate", attributes: { method: "newton" } }, "sensor.cook_finish": finishIso });
@@ -781,10 +788,10 @@ const OLD = ["sensor.cook_eta", "number.oven_temperature"];
   assert.ok(r.html().includes("140 °F"));
   assert.ok(r.html().includes('<span class="c">18 °F</span>'), "pre-alarm delta in deg F");
   r.card._onAction("target", "1");
-  r.card._onAction("low-toggle");
   r.card._onAction("pre", "10");
+  r.card._onAction("low-toggle");
   await r.card._onAction("start");
-  assert.deepEqual(r.hass.calls.at(-1).data, { food_index: 26, target: 60.6, mode: "range", pre_alarm: "10", low: 50.6 });
+  assert.deepEqual(r.hass.calls.at(-1).data, { food_index: 26, target: 60.6, mode: "range", pre_alarm: "off", low: 50.6 });
 
   // Running, deg F + English: entity values shown as-is, session start
   // (deg C) converted, oven set_value in deg F unchanged.
@@ -1682,6 +1689,678 @@ function tap(root, el) {
   winDispatch("pointercancel");
   assert.equal(r.card._gestureEl, null);
   assert.equal(winCount("pointercancel"), 0);
+  scenarios++;
+}
+
+// 22. 0.5.0: forecast curve (dashed, thinner, to the finish), pre-alarm line
+//     (warning colour, labelled, no label collision), settings of a running
+//     custom cook (collapsed, prefilled, update_cook, edits survive renders).
+{
+  const { forecastPoints, preAlarmKey, preAlarmDelta, updatePayload } = Card.logic;
+  const now = Date.now();
+  const s0 = Math.floor(now / 1000);
+  const fc = [[s0 - 30, 45], [s0 + 600, 50], [s0 + 1200, 55], [s0 + 1800, 60]];
+  const eta = { state: "estimate", attributes: { method: "line", forecast: fc } };
+  assert.deepEqual(forecastPoints(eta), fc.map(([t, c]) => [t * 1000, c]));
+  assert.deepEqual(forecastPoints(eta, "°F")[3], [(s0 + 1800) * 1000, 140]);
+  assert.deepEqual(forecastPoints({ ...eta, state: "estimating" }), []);
+  assert.deepEqual(forecastPoints(undefined), []);
+  assert.equal(preAlarmKey({ state: "10" }, null), 10);
+  assert.equal(preAlarmKey({ state: "off" }, { pre_alarm: 5 }), 0);
+  assert.equal(preAlarmKey({ state: "unavailable" }, { pre_alarm: 5 }), 5, "session as fallback");
+  assert.equal(preAlarmKey(undefined, null), 0);
+  assert.equal(preAlarmDelta(10, "°F"), 18);
+  assert.deepEqual(updatePayload({ mode: "target", target: 61, low: 50, pre: 10 }), { mode: "target", target: 61, pre_alarm: "10" });
+  assert.deepEqual(updatePayload({ mode: "range", target: 61, low: 50, pre: 0 }), { mode: "range", target: 61, pre_alarm: "off", low: 50 });
+  assert.deepEqual(updatePayload({ mode: "low", target: 61, low: 50, pre: 10 }), { mode: "low", low: 50, pre_alarm: "off" });
+  assert.deepEqual(updatePayload({ mode: "target", target: 140, low: 120, pre: 5 }, "°F"), { mode: "target", target: 60, pre_alarm: "5" });
+  // Review T4: against the running values only what changed is sent (an
+  // untouched target keeps the device's exact deg F).
+  const run0 = { mode: "target", target: 146, low: 128, pre: 0 };
+  assert.deepEqual(updatePayload({ ...run0, pre: 5 }, "°F", run0), { pre_alarm: "5" });
+  assert.deepEqual(updatePayload(run0, "°F", run0), {});
+  assert.deepEqual(updatePayload({ ...run0, mode: "range" }, "°F", run0), { mode: "range", low: 53.3 });
+  assert.deepEqual(updatePayload({ ...run0, mode: "low", pre: 5 }, "°F", { ...run0, pre: 5 }), { mode: "low", low: 53.3, pre_alarm: "off" });
+  const runLow = { mode: "low", target: 140, low: 128, pre: 0 };
+  assert.deepEqual(updatePayload({ ...runLow, mode: "range" }, "°F", runLow), { mode: "range", target: 60 });
+  // Owner decision: no pre-alarm in range mode - switching there with a
+  // running pre-alarm sends it off; without one nothing is sent for it.
+  assert.deepEqual(updatePayload({ ...run0, mode: "range", pre: 10 }, "°F", { ...run0, pre: 10 }), { mode: "range", low: 53.3, pre_alarm: "off" });
+  assert.deepEqual(updatePayload({ mode: "range", target: 61, low: 50, pre: 10 }), { mode: "range", target: 61, low: 50, pre_alarm: "off" });
+
+  const base = {
+    ...IDLE,
+    "sensor.temperature": { state: "45.0", last_updated: new Date(now).toISOString() },
+    "sensor.cook_start": new Date(now - 20 * 60000).toISOString(),
+    "sensor.cook_food": "custom",
+    "number.target_temperature": "60",
+    "number.low_temperature": "50",
+    "select.alarm_mode": "target",
+    "select.pre_alarm": "10",
+    "sensor.cook_eta": eta,
+  };
+  const history = [
+    { s: "20.0", lu: (now - 19 * 60000) / 1000 },
+    { s: "35.0", lu: (now - 9 * 60000) / 1000 },
+  ];
+  const chart = (h) => /<ib-part data-part="chart">([\s\S]*?)<\/ib-part>/.exec(h)[1];
+  let r = await mount(base, { history });
+  let c = chart(r.html());
+  // Forecast: dashed, thinner than the measured line, primary colour faded.
+  const tail = /<path class="forecast" d="M([\d.]+),([\d.]+)L[^"]*" fill="none" stroke="color-mix\(in srgb, var\(--primary-color\) 60%, transparent\)" stroke-width="1.5" stroke-dasharray="5 5"/.exec(c);
+  assert.ok(tail, "forecast path");
+  assert.ok(c.includes('stroke="var(--primary-color)" stroke-width="2.5"'), "measured line stays the strong one");
+  assert.ok(c.indexOf('class="forecast"') < c.indexOf('stroke-width="2.5"'), "forecast drawn below the measured line");
+  // It starts at the newest measured point (45 deg C, now) and skips the
+  // forecast point before it; the time axis ends at the finish.
+  const measured = /<path class="line" d="(M[^"]*)" fill="none" stroke="var\(--primary-color\)" stroke-width="2.5"/.exec(c)[1];
+  assert.ok(measured.endsWith(`L${tail[1]},${tail[2]}`), "from the last measured point");
+  assert.equal(/<path class="forecast" d="([^"]*)"/.exec(c)[1].split("L").length, 4, "3 forecast points after it");
+  assert.ok(c.includes(`<span class="time t1">${clock(new Date((s0 + 1800) * 1000), localeOf(r.hass))}</span>`), "right label = finish");
+  assert.ok(!c.includes("fc-arrow"), "not capped: no arrow");
+  // Pre-alarm: thin warning-coloured dashed line at target - 10, labelled.
+  assert.ok(/<line class="pre" [^>]*stroke="var\(--warning-color\)" stroke-width="1" stroke-dasharray="3 4"/.test(c), "pre-alarm line");
+  assert.ok(/<span class="mark pre[^"]*" style="top:[\d.]+%">Vorwarnung 50 °C<\/span>/.test(c), "pre-alarm label");
+  // Labels never overlap: each label's box (12 % high, above or below its top).
+  const boxes = (html) =>
+    [...html.matchAll(/<span class="mark([^"]*)" style="top:([\d.]+)%">/g)].map(([, cls, top]) => {
+      const y = Number(top);
+      return cls.includes("below") ? [y, y + 12] : [y - 12, y];
+    });
+  const disjoint = (bs) => bs.every((a, i) => bs.every((b, j) => i === j || a[1] <= b[0] + 0.05 || b[1] <= a[0] + 0.05));
+  assert.equal(boxes(c).length, 2);
+  assert.ok(disjoint(boxes(c)), "goal and pre-alarm labels apart");
+  for (const [target, pre] of [["60", "5"], ["90", "5"], ["90", "30"], ["46", "5"]]) {
+    const h = chart((await mount({ ...base, "number.target_temperature": target, "select.pre_alarm": pre }, { history })).html());
+    assert.equal(boxes(h).length, 2, `${target}/${pre}`);
+    assert.ok(disjoint(boxes(h)), `labels apart for ${target}/${pre}: ${JSON.stringify(boxes(h))}`);
+  }
+  r = await mount(base, { history, lang: "en" });
+  assert.ok(chart(r.html()).includes(">Pre-alarm 50 °C</span>"));
+  // deg F: 10 deg C pre-alarm = 18 deg F below the target.
+  r = await mount(
+    {
+      ...base,
+      "sensor.temperature": { state: "113.0", last_updated: new Date(now).toISOString(), attributes: { unit_of_measurement: "°F" } },
+      "number.target_temperature": { state: "140", attributes: { unit_of_measurement: "°F" } },
+    },
+    { history: history.map((p) => ({ ...p, s: String(Number(p.s) * 1.8 + 32) })), unit: "°F" }
+  );
+  assert.ok(chart(r.html()).includes(">Vorwarnung 122 °F</span>"));
+  // No pre-alarm line: off, range mode, lower limit only; session fallback.
+  for (const extra of [{ "select.pre_alarm": "off" }, { "select.alarm_mode": "range" }, { "select.alarm_mode": "low" }]) {
+    c = chart((await mount({ ...base, ...extra }, { history })).html());
+    assert.ok(!c.includes('class="pre"') && !c.includes("Vorwarnung"), JSON.stringify(extra));
+  }
+  // No forecast without an estimate (nor in lower-limit-only mode).
+  c = chart((await mount({ ...base, "sensor.cook_eta": "estimating" }, { history })).html());
+  assert.ok(!c.includes('class="forecast"'));
+  c = chart((await mount({ ...base, "select.alarm_mode": "low" }, { history })).html());
+  assert.ok(!c.includes('class="forecast"'));
+
+  // Settings: only for a custom cook, collapsed by default.
+  r = await mount(base, { history });
+  let h = r.html();
+  assert.ok(/<button class="timer-toggle" data-action="settings-toggle" aria-expanded="false"><span class="chev" aria-hidden="true">›<\/span>Einstellungen<\/button>/.test(h));
+  assert.ok(!h.includes('data-action="edit-target"'));
+  const preset = await mount({ ...base, "sensor.cook_food": "beef_steak" }, { history });
+  assert.ok(!preset.html().includes("settings-toggle"), "not for a preset food");
+  r.card._onAction("settings-toggle");
+  h = r.html();
+  assert.ok(h.includes('data-action="settings-toggle" aria-expanded="true"'));
+  // Prefilled with the running values: target 60, pre-alarm 10, mode target.
+  assert.ok(/<ib-part data-part="edit-target-val"><span class="val">60 °C<\/span>/.test(h));
+  assert.ok(h.includes('chip small sel" data-action="edit-pre" data-value="10"'));
+  assert.ok(h.includes('chip small sel" data-action="edit-mode" data-value="target"'));
+  assert.ok(/data-action="edit-apply" disabled/.test(h), "nothing to apply yet");
+  // Edit; a state update (new reading, new target from elsewhere) keeps it.
+  r.card._onAction("edit-target", "1");
+  r.card._onAction("edit-pre", "5");
+  r.hass.states[E["sensor.temperature"]] = { ...r.hass.states[E["sensor.temperature"]], state: "45.5", last_updated: new Date(now + 1000).toISOString() };
+  r.hass.states[E["number.target_temperature"]] = { ...r.hass.states[E["number.target_temperature"]], state: "65" };
+  r.card.hass = { ...r.hass };
+  h = r.html();
+  assert.ok(/<ib-part data-part="edit-target-val"><span class="val">61 °C<\/span>/.test(h), "edit kept");
+  assert.ok(h.includes('chip small sel" data-action="edit-pre" data-value="5"'));
+  assert.ok(!/data-action="edit-apply" disabled/.test(h));
+  await r.card._onAction("edit-apply");
+  assert.deepEqual(r.hass.calls.at(-1), {
+    domain: "inkbird_thermometer",
+    service: "update_cook",
+    data: { target: 61, pre_alarm: "5" },
+    target: { device_id: DEV },
+  });
+  assert.ok(!r.hass.calls.some((c2) => c2.service === "start_cook"), "no new cook");
+  assert.equal(r.card._edit, null, "after success: the running values again");
+  // Review F3: closed after success, "Übernommen" announced.
+  assert.ok(r.html().includes('data-action="settings-toggle" aria-expanded="false"'));
+  assert.equal(r.card._say, "Übernommen");
+  assert.ok(r.hass.ws.filter((m) => m.type === "inkbird_thermometer/session").length >= 2, "session re-read");
+  // Lower limit only: no target, no pre-alarm.
+  r.card._onAction("settings-toggle");
+  r.card._onAction("edit-mode", "low");
+  h = r.html();
+  assert.ok(!h.includes('data-action="edit-target"') && !h.includes('data-action="edit-pre"'));
+  await r.card._onAction("edit-apply");
+  assert.deepEqual(r.hass.calls.at(-1).data, { mode: "low", low: 55, pre_alarm: "off" });
+  // Collapsing drops an unsent edit; reopened it shows the running values.
+  r.card._onAction("settings-toggle");
+  r.card._onAction("edit-target", "5");
+  r.card._onAction("settings-toggle");
+  assert.ok(!r.html().includes('data-action="edit-target"'));
+  r.card._onAction("settings-toggle");
+  assert.ok(/<ib-part data-part="edit-target-val"><span class="val">65 °C<\/span>/.test(r.html()));
+  scenarios++;
+}
+
+// 23. Review round 1: edits during a pending Apply (T5), settings below Mute
+//     (F1), capped time axis and kept end (F4), "now" tick (F5), label sides
+//     and clamping (F6), no edit lost while values are briefly unknown (F7).
+{
+  const now = Date.now();
+  const s0 = Math.floor(now / 1000);
+  const base = {
+    ...IDLE,
+    "sensor.temperature": { state: "45.0", last_updated: new Date(now).toISOString() },
+    "sensor.cook_start": new Date(now - 20 * 60000).toISOString(),
+    "sensor.cook_food": "custom",
+    "number.target_temperature": "60",
+    "number.low_temperature": "50",
+    "select.alarm_mode": "target",
+    "select.pre_alarm": "10",
+    "binary_sensor.target_reached": "on",
+    "sensor.cook_eta": { state: "estimate", attributes: { method: "line", forecast: [[s0, 45], [s0 + 5 * 3600, 52], [s0 + 10 * 3600, 60]] } },
+  };
+  const history = [
+    { s: "20.0", lu: (now - 19 * 60000) / 1000 },
+    { s: "35.0", lu: (now - 9 * 60000) / 1000 },
+  ];
+  const chart = (h) => /<ib-part data-part="chart">([\s\S]*?)<\/ib-part>/.exec(h)[1];
+  const r = await mount(base, { history });
+  // F1: Mute (alarm) comes before the open settings.
+  r.card._onAction("settings-toggle");
+  let h = r.html();
+  assert.ok(h.indexOf('data-action="mute"') < h.indexOf('data-action="settings-toggle"'), "mute above the settings");
+  // T5: an edit made while Apply runs stays (and the section stays open).
+  let release;
+  r.hass.callService = (domain, service, data, target) => {
+    r.hass.calls.push({ domain, service, data, target });
+    return new Promise((res) => (release = res));
+  };
+  r.card._onAction("edit-pre", "5");
+  const applying = r.card._onAction("edit-apply");
+  await flush();
+  r.card._onAction("edit-target", "1");
+  release();
+  await applying;
+  assert.deepEqual(r.hass.calls.at(-1).data, { pre_alarm: "5" });
+  assert.ok(r.card._edit && r.card._edit.target === 61, "later edit kept");
+  assert.ok(r.html().includes('data-action="settings-toggle" aria-expanded="true"'));
+  // F7: food briefly unknown: hidden, the edit is kept.
+  r.hass.states[E["sensor.cook_food"]] = { ...r.hass.states[E["sensor.cook_food"]], state: "unknown" };
+  r.card.hass = { ...r.hass };
+  assert.ok(!r.html().includes("settings-toggle"));
+  r.hass.states[E["sensor.cook_food"]] = { ...r.hass.states[E["sensor.cook_food"]], state: "custom" };
+  r.card.hass = { ...r.hass };
+  assert.ok(r.card._edit && r.card._edit.target === 61, "edit survived");
+  // F4: a 10 h forecast 20 min into the cook: axis capped at now + 2 x elapsed,
+  // the dashed line cut at the right edge.
+  let c = chart(r.html());
+  const nowMin = Math.floor(now / 60000) * 60000;
+  const capEnd = nowMin + Math.floor((2 * (nowMin - (now - 20 * 60000))) / 60000) * 60000;
+  // Review round 3: capped, the right label names the finish with an
+  // arrow, not the cap time; an arrow ends the cut dashed line.
+  const finishClock = clock(new Date((s0 + 10 * 3600) * 1000), localeOf(r.hass));
+  assert.ok(c.includes(`<span class="time t1 capped">→\u00a0${finishClock}</span>`), "capped: → finish");
+  assert.ok(!c.includes(`>${clock(new Date(capEnd), localeOf(r.hass))}</span>`), "cap time not shown as a label");
+  const pathD = /<path class="forecast" d="([^"]*)"/.exec(c)[1];
+  assert.ok(pathD.split("L").at(-1).startsWith("600.0,"), "cut at the edge");
+  const tipY = Number(pathD.split("L").at(-1).split(",")[1]);
+  const arrowTop = Number(/<span class="fc-arrow" aria-hidden="true" style="top:([\d.]+)%">→<\/span>/.exec(c)[1]);
+  assert.ok(Math.abs(arrowTop - (tipY / 200) * 100) < 0.11, "arrow at the end of the dashed line");
+  // F5: "jetzt" tick at the boundary.
+  assert.ok(/<line class="now" x1="([\d.]+)"/.test(c) && c.includes('<span class="time now" style="left:'), "now tick");
+  assert.ok(c.includes(">jetzt</span>"));
+  // F4: estimate -> stall keeps the right end; done drops it.
+  r.hass.states[E["sensor.cook_eta"]] = { entity_id: E["sensor.cook_eta"], state: "stall" };
+  r.card.hass = { ...r.hass };
+  c = chart(r.html());
+  assert.ok(c.includes(`<span class="time t1">${clock(new Date(capEnd), localeOf(r.hass))}</span>`), "end kept in the stall");
+  assert.ok(!c.includes('class="forecast"') && !c.includes('class="now"') && !c.includes("fc-arrow"));
+  r.hass.states[E["sensor.cook_eta"]] = { entity_id: E["sensor.cook_eta"], state: "done" };
+  r.card.hass = { ...r.hass };
+  c = chart(r.html());
+  assert.ok(c.includes(`<span class="time t1">${clock(new Date(nowMin), localeOf(r.hass))}</span>`), "end dropped when done");
+  // F6: target label above its line, pre-alarm label below its own; the
+  // target near the top gets room; no label below the chart.
+  const marksOf = (html) => [...html.matchAll(/<span class="mark([^"]*)" style="top:([\d.]+)%">([^<]*)</g)].map(([, cls, top, text]) => ({ cls, top: Number(top), text }));
+  for (const [target, pre] of [["60", "5"], ["90", "5"], ["46", "30"], ["60", "30"]]) {
+    const m = marksOf(chart((await mount({ ...base, "number.target_temperature": target, "select.pre_alarm": pre }, { history })).html()));
+    const goalMark = m.find((x) => x.text.startsWith("Ziel"));
+    const preMark = m.find((x) => x.text.startsWith("Vorwarnung"));
+    assert.ok(!goalMark.cls.includes("below") && goalMark.top >= 12, `target above with room: ${target}/${pre}`);
+    assert.ok(preMark.cls.includes("below") && preMark.top <= 88, `pre-alarm below, inside: ${target}/${pre}`);
+  }
+  // Owner decision: Settings offer no pre-alarm in range mode; switching a
+  // cook with a pre-alarm to range sends it off.
+  const rs = await mount({ ...base, "binary_sensor.target_reached": "off" }, { history });
+  rs.card._onAction("settings-toggle");
+  assert.ok(rs.html().includes('data-action="edit-pre"'));
+  rs.card._onAction("edit-mode", "range");
+  assert.ok(!rs.html().includes('data-action="edit-pre"'), "hidden in range mode");
+  await rs.card._onAction("edit-apply");
+  assert.deepEqual(rs.hass.calls.at(-1).data, { mode: "range", low: 50, pre_alarm: "off" });
+  // Review round 3 (C): Apply compares with the values when editing began,
+  // so a target changed elsewhere meanwhile is not reverted.
+  const rc = await mount({ ...base, "binary_sensor.target_reached": "off" }, { history });
+  rc.card._onAction("settings-toggle");
+  rc.card._onAction("edit-pre", "5");
+  rc.hass.states[E["number.target_temperature"]] = { ...rc.hass.states[E["number.target_temperature"]], state: "70" };
+  rc.card.hass = { ...rc.hass };
+  await rc.card._onAction("edit-apply");
+  assert.deepEqual(rc.hass.calls.at(-1).data, { pre_alarm: "5" }, "the outside target 70 stays");
+  scenarios++;
+}
+
+// 24. 0.5.0b2: the dashed forecast starts at the newest reading, no kink.
+//     Live numbers of 2026-11-22: forecast (line) from [17:46:17, 35.3] to
+//     [17:51:00, 50], newest reading 35.48 at 17:47:03; before, the dashed
+//     line jumped from 35.48 to 37.8 within a second.
+{
+  const { reanchorForecast, forecastPoints } = Card.logic;
+  const a = Date.parse("2026-11-22T16:46:17Z");
+  const e = Date.parse("2026-11-22T16:51:00Z");
+  const fc = [];
+  for (let i = 0; i <= 12; i++) fc.push([Math.round(a + ((e - a) * i) / 12), Math.round((35.3 + ((50 - 35.3) * i) / 12) * 10) / 10]);
+  const last = [Date.parse("2026-11-22T16:47:03Z"), 35.48];
+  const out = reanchorForecast(fc, last);
+  assert.deepEqual(out[0], last, "starts exactly at the newest reading");
+  assert.equal(out.at(-1)[0], e);
+  assert.ok(Math.abs(out.at(-1)[1] - 50) < 1e-9, "ends at (finish, goal)");
+  const overall = (50 - 35.48) / (e - last[0]);
+  // Straight (line method): every segment has the re-anchored line's slope
+  // (3.7 deg C/min), up to the backend's 0.1 deg C rounding of the points
+  // (scaled) - no kink: the old first segment was 2.3 deg C in 1 s.
+  const scale = (50 - 35.48) / (50 - 37.75);
+  out.slice(1).forEach((p, i) => {
+    const dt = p[0] - out[i][0];
+    const k = (p[1] - out[i][1]) / dt;
+    assert.ok(Math.abs(k - overall) <= (0.1 * scale) / dt + 1e-12, `segment ${i}: ${k * 60000} vs ${overall * 60000} deg C/min`);
+    assert.ok(k * 60000 < 4.5, "no steep segment");
+  });
+  assert.ok(out[1][1] < 37.8, "no jump to the old next point");
+  // Newton: the exponential keeps its time constant (equal steps shrink by
+  // the same factor), still from the reading to (finish, goal).
+  const tau = 40 * 60000;
+  const nf = [];
+  for (let i = 0; i <= 12; i++) {
+    const t = a + ((e - a) * i) / 12;
+    nf.push([t, 110 - (110 - 35.3) * Math.exp(-(t - a) / tau)]);
+  }
+  const nLast = [nf[3][0], 36.0];
+  const nOut = reanchorForecast(nf, nLast);
+  assert.deepEqual(nOut[0], nLast);
+  assert.ok(Math.abs(nOut.at(-1)[1] - nf.at(-1)[1]) < 1e-9);
+  const inc = nOut.slice(2).map((p, i) => p[1] - nOut[i + 1][1]);
+  const ratios = inc.slice(1).map((d, i) => d / inc[i]);
+  const expected = Math.exp(-(e - a) / 12 / tau);
+  for (const r of ratios) assert.ok(Math.abs(r - expected) < 1e-6, `same time constant ${JSON.stringify(ratios)}`);
+  // Reading at or after the end: no tail; empty forecast: none.
+  assert.deepEqual(reanchorForecast(fc, [e, 49]), []);
+  assert.deepEqual(reanchorForecast([], last), []);
+  // Review: at or above the goal: none (no falling line).
+  assert.deepEqual(reanchorForecast(fc, [last[0], 50]), []);
+  assert.deepEqual(reanchorForecast(fc, [last[0], 51.2]), []);
+  // Reading above the forecast: flatter, from the reading to (finish, goal).
+  const above = reanchorForecast(fc, [last[0], 40]);
+  assert.deepEqual(above[0], [last[0], 40]);
+  assert.ok(Math.abs(above.at(-1)[1] - 50) < 1e-9 && above.at(-1)[0] === e);
+  const kAbove = (50 - 40) / (e - last[0]);
+  above.slice(1).forEach((p, i) => {
+    const k = (p[1] - above[i][1]) / (p[0] - above[i][0]);
+    assert.ok(k > 0 && Math.abs(k - kAbove) <= (0.1 * (10 / (50 - 37.75))) / (p[0] - above[i][0]) + 1e-12, "steady, flatter");
+  });
+  // Reading before the forecast's first point: every forecast point is
+  // ahead; the first one moves to the rescaled value.
+  const early = reanchorForecast(fc, [a - 30000, 34.0]);
+  assert.equal(early.length, fc.length + 1);
+  assert.deepEqual(early[0], [a - 30000, 34.0]);
+  assert.ok(Math.abs(early.at(-1)[1] - 50) < 1e-9);
+  assert.ok(early.every((p, i) => i === 0 || p[1] > early[i - 1][1]), "rising");
+  // A single-point forecast (only the finish): a straight line to it.
+  const single = reanchorForecast([[e, 50]], last);
+  assert.deepEqual(single, [last, [e, 50]]);
+  // deg F: forecastPoints converts, the re-anchoring works the same.
+  const fcF = forecastPoints({ state: "estimate", attributes: { forecast: fc.map(([t, c]) => [t / 1000, c]) } }, "°F");
+  const outF = reanchorForecast(fcF, [last[0], 35.48 * 1.8 + 32]);
+  assert.ok(Math.abs(outF[0][1] - 95.864) < 1e-9 && Math.abs(outF.at(-1)[1] - 122) < 1e-9);
+  outF.forEach((p, i) => assert.ok(Math.abs(p[1] - (out[i][1] * 1.8 + 32)) < 1e-6, "deg F = deg C rescaled"));
+  scenarios++;
+}
+
+// 25. Review: the chart uses the re-anchored tail (_chartHtml wiring), and
+//     the rise note shows only before the rise (cook_eta attribute risen).
+{
+  const now = Date.now();
+  const s0 = Math.floor(now / 1000);
+  // Forecast anchored 2.3 deg C above the newest reading (45.0).
+  const fc = [[s0 - 30, 47.0], [s0 + 885, 53.5], [s0 + 1800, 60.0]]; // straight
+  const base = {
+    ...IDLE,
+    "sensor.temperature": { state: "45.0", last_updated: new Date(now).toISOString() },
+    "sensor.cook_start": new Date(now - 20 * 60000).toISOString(),
+    "sensor.cook_food": "custom",
+    "number.target_temperature": "60",
+    "select.alarm_mode": "target",
+    "sensor.cook_eta": { state: "estimate", attributes: { method: "line", risen: true, forecast: fc } },
+  };
+  const history = [
+    { s: "20.0", lu: (now - 19 * 60000) / 1000 },
+    { s: "35.0", lu: (now - 9 * 60000) / 1000 },
+  ];
+  const chart = (h) => /<ib-part data-part="chart">([\s\S]*?)<\/ib-part>/.exec(h)[1];
+  const r = await mount(base, { history });
+  const d = /<path class="forecast" d="([^"]*)"/.exec(chart(r.html()))[1];
+  const pts = d.slice(1).split("L").map((p) => p.split(",").map(Number));
+  // Equal x steps would show; check the y steps per x are the same along
+  // the path (straight from the reading), so no kink up to the raw 47.0.
+  const k = pts.slice(1).map((p, i) => (p[1] - pts[i][1]) / (p[0] - pts[i][0]));
+  for (const x of k) assert.ok(Math.abs(x - k[0]) < 0.02 * Math.abs(k[0]) + 1e-3, `no kink: ${k}`);
+  const measured = /<path class="line" d="(M[^"]*)" fill="none" stroke="var\(--primary-color\)" stroke-width="2.5"/.exec(chart(r.html()))[1];
+  assert.ok(measured.endsWith(`L${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`), "starts at the newest reading");
+  // Rise note: before the rise (risen false or missing) with the note,
+  // after it the plain "Schätzung läuft".
+  const etaPart = (h) => /<ib-part data-part="eta">([\s\S]*?)<\/ib-part>/.exec(h)[1];
+  let h = etaPart((await mount({ ...base, "sensor.cook_eta": { state: "estimating", attributes: { risen: false } } }, { history })).html());
+  assert.ok(h.includes("Schätzung läuft") && h.includes("(ab +6"), "note before the rise");
+  h = etaPart((await mount({ ...base, "sensor.cook_eta": { state: "estimating", attributes: { risen: true } } }, { history })).html());
+  assert.ok(h.includes("Schätzung läuft") && !h.includes("(ab +6"), "no note after the rise");
+  h = etaPart((await mount({ ...base, "sensor.cook_eta": "estimating" }, { history })).html());
+  assert.ok(h.includes("(ab +6"), "older backend: note as before");
+  scenarios++;
+}
+
+// 26. 0.5.0b4: curve model note, like the oven note.
+{
+  const now = Date.parse("2026-11-22T17:30:00Z");
+  const finish = { state: "2026-11-22T17:45:00Z" };
+  const de = localeOf({ locale: { language: "de" }, config: { unit_system: { temperature: "°C" } } });
+  const en = localeOf({ locale: { language: "en" }, config: { unit_system: { temperature: "°C" } } });
+  const curve = { state: "estimate", attributes: { method: "curve", asymptote: 104.2 } };
+  assert.equal(etaView(curve, finish, now, de).note, "(Kurve)");
+  assert.equal(etaView(curve, finish, now, en).note, "(curve)");
+  assert.equal(etaView({ state: "estimate", attributes: { method: "line" } }, finish, now, en).note, "");
+  assert.equal(etaView({ state: "estimate", attributes: { method: "newton" } }, finish, now, en).note, "(oven-based)");
+  scenarios++;
+}
+
+// 27. 0.5.0b4: smooth chart updates (tween) and the "now" dot.
+{
+  const { tweenPoints, tweenChart, chartTweenPlan, ease, chartGeometry } = Card.logic;
+  // tweenPoints: a common prefix stays, new points grow out of a's end, the
+  // rest starts where a was at its time; k = 1 is b.
+  const a = [[0, 10], [60, 12], [120, 14]];
+  const b = [[0, 10], [60, 12], [120, 15], [180, 18]];
+  assert.deepEqual(tweenPoints(a, b, 1), b);
+  assert.deepEqual(tweenPoints(a, b, 0), [[0, 10], [60, 12], [120, 14], [120, 14]]);
+  assert.deepEqual(tweenPoints(a, b, 0.5), [[0, 10], [60, 12], [120, 14.5], [150, 16]]);
+  // Different times (resampled): b's point at 90 s starts at a(90) = 13.
+  assert.deepEqual(tweenPoints(a, [[0, 10], [90, 20]], 0), [[0, 10], [90, 13]]);
+  assert.deepEqual(tweenPoints([], b, 0), b);
+  // Shorter b: fine too.
+  assert.deepEqual(tweenPoints(b, a, 0), [[0, 10], [60, 12], [120, 15]]);
+  // tweenChart: scale and marks glide in data space.
+  const m1 = { t0: 0, t1: 600, lo: 0, hi: 100, goal: 60, extra: [50], pts: a, tail: [], labels: [] };
+  const m2 = { ...m1, t1: 1200, lo: 10, hi: 80, goal: 70, extra: [40], pts: b };
+  const mid = tweenChart(m1, m2, 0.5);
+  assert.deepEqual([mid.t1, mid.lo, mid.hi, mid.goal, mid.extra[0]], [900, 5, 90, 65, 45]);
+  assert.ok(chartGeometry(mid).line.startsWith("M0.0,"));
+  assert.equal(ease(0), 0);
+  assert.equal(ease(1), 1);
+  assert.equal(ease(0.5), 0.5);
+  // chartTweenPlan: when not to animate.
+  const base = { now: 1e6, shownAt: 1e6 - 5000, reduced: false, hidden: false };
+  const s1 = { t0: 1, head: 0, sig: "a", structure: "x" };
+  assert.equal(chartTweenPlan(null, s1, base), "first");
+  assert.equal(chartTweenPlan({ ...s1, t0: 2 }, s1, base), "first", "new cook");
+  assert.equal(chartTweenPlan({ ...s1, head: 5 }, { ...s1, sig: "b" }, base), "first", "history arrived");
+  assert.equal(chartTweenPlan(s1, { ...s1 }, base), "same", "nothing changed (tick)");
+  assert.equal(chartTweenPlan(s1, { ...s1, sig: "b", structure: "y" }, base), "structure");
+  assert.equal(chartTweenPlan(s1, { ...s1, sig: "b" }, { ...base, shownAt: 0 }), "stale", "visible again after a long time");
+  assert.equal(chartTweenPlan(s1, { ...s1, sig: "b" }, { ...base, hidden: true }), "stale");
+  assert.equal(chartTweenPlan(s1, { ...s1, sig: "b" }, { ...base, reduced: true }), "reduced");
+  assert.equal(chartTweenPlan(s1, { ...s1, sig: "b" }, base), "animate");
+
+  // In the card: first render places, a tick changes nothing, a new
+  // reading animates (one rAF loop, stopped when done); reduced motion and
+  // no rAF place directly.
+  const frames = [];
+  globalThis.requestAnimationFrame = (fn) => {
+    frames.push(fn);
+    return frames.length;
+  };
+  globalThis.cancelAnimationFrame = () => {};
+  let reduce = false;
+  globalThis.matchMedia = (q) => ({ matches: reduce && q.includes("reduce") });
+  try {
+    const now = Date.now();
+    const st = {
+      ...IDLE,
+      "sensor.temperature": { state: "45.0", last_updated: new Date(now - 30000).toISOString() },
+      "sensor.cook_start": new Date(now - 20 * 60000).toISOString(),
+      "sensor.cook_food": "custom",
+      "number.target_temperature": "60",
+      "select.alarm_mode": "target",
+      "sensor.cook_eta": { state: "estimating", attributes: { risen: true } },
+    };
+    const history = [
+      { s: "20.0", lu: (now - 19 * 60000) / 1000 },
+      { s: "35.0", lu: (now - 9 * 60000) / 1000 },
+    ];
+    const r = await mount(st, { history });
+    assert.equal(r.card._chartPlan, "first");
+    r.card._render();
+    assert.equal(r.card._chartPlan, "same", "tick-only render");
+    assert.equal(frames.length, 0);
+    // The dot: on the newest measured point, as the line's end.
+    const chart = (h) => /<ib-part data-part="chart">([\s\S]*?)<\/ib-part>/.exec(h)[1];
+    let c = chart(r.html());
+    const line = /<path class="line" d="([^"]*)"/.exec(c)[1];
+    const [lx, ly] = line.split("L").at(-1).split(",").map(Number);
+    const [, left, top] = /<span class="now-dot" aria-hidden="true" style="left:([\d.]+)%;top:([\d.]+)%"><\/span>/.exec(c).map(Number);
+    assert.ok(Math.abs(left - lx / 6) < 0.05 && Math.abs(top - ly / 2) < 0.05, "dot at the newest point");
+    // A new reading: animate, frames run, then stop.
+    const label = { textContent: "" };
+    const host = {
+      attrs: {},
+      querySelector: (sel) => (sel === "path.line" ? { setAttribute: (k, v) => (host.attrs[k] = v) } : sel === ".time.t1" ? label : null),
+      querySelectorAll: () => [],
+    };
+    r.card._chartRoot = null;
+    r.hass.states[E["sensor.temperature"]] = { ...r.hass.states[E["sensor.temperature"]], state: "47.0", last_updated: new Date(now).toISOString() };
+    r.card.hass = { ...r.hass };
+    assert.equal(r.card._chartPlan, "animate");
+    assert.equal(frames.length, 1, "one loop");
+    // Frames write into the chart (a fake chart part) until the end.
+    r.card._chartRoot = { querySelector: () => host };
+    const realNow = Date.now;
+    const t0 = r.card._chartTween.start;
+    try {
+      Date.now = () => t0 + 300;
+      frames.shift()();
+      const midD = host.attrs.d;
+      label.textContent = "old";
+      r.card._chartText(r.card._chartTween.from.right);
+      assert.equal(label.textContent, r.card._chartTween.from.right, "old time label during the glide");
+      assert.ok(midD && r.card._chartCur, "mid frame written");
+      assert.equal(frames.length, 1, "next frame requested");
+      Date.now = () => t0 + 1000;
+      frames.shift()();
+      assert.equal(frames.length, 0, "stopped when done");
+      assert.equal(r.card._chartTween, null);
+      assert.notEqual(host.attrs.d, midD);
+      assert.equal(host.attrs.d, chartGeometry(r.card._chartShown).line, "ends on the final geometry");
+      assert.equal(label.textContent, r.card._chartShown.right, "time label switched at the end");
+    } finally {
+      Date.now = realNow;
+    }
+    // Reduced motion: placed directly, no frame.
+    reduce = true;
+    r.hass.states[E["sensor.temperature"]] = { ...r.hass.states[E["sensor.temperature"]], state: "48.0", last_updated: new Date(now + 1000).toISOString() };
+    r.card.hass = { ...r.hass };
+    assert.equal(r.card._chartPlan, "reduced");
+    assert.equal(frames.length, 0);
+    // Done: no dot.
+    reduce = false;
+    const done = await mount({ ...st, "sensor.cook_eta": { state: "done", attributes: {} } }, { history });
+    assert.ok(!chart(done.html()).includes("now-dot"), "no dot when done");
+  } finally {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+    delete globalThis.matchMedia;
+  }
+  // Without requestAnimationFrame (here: node), never animated.
+  scenarios++;
+}
+
+// 28. 0.5.0b5: custom settings from the integration; "target may not be
+//     reached" instead of a finish.
+{
+  const custom = { mode: "target", target: 62.5, low: null, pre_alarm: 5, oven_temperature: 120 };
+  // deg C: prefilled when "Eigene" is picked.
+  let r = await mount(IDLE);
+  r.hass.custom = custom;
+  r.card._fetchSession(null);
+  await flush();
+  r.card._onAction("food", "26");
+  assert.deepEqual([r.card._sel.mode, r.card._sel.target, r.card._sel.pre, r.card._sel.oven], ["target", 63, 5, "120"]);
+  // Values being edited stay when the data arrives again or "Eigene" is
+  // tapped again.
+  r.card._onAction("target", "1");
+  r.card._fetchSession(null);
+  await flush();
+  r.card._onAction("food", "26");
+  assert.equal(r.card._sel.target, 64);
+  await r.card._onAction("start");
+  assert.deepEqual(r.hass.calls.at(-1).data, { food_index: 26, target: 64, mode: "target", pre_alarm: "5", oven_temperature: 120 });
+  // Range: no pre-alarm.
+  r.card._custom = { mode: "range", target: 70, low: 60, pre_alarm: 10, oven_temperature: null };
+  r.card._onAction("food", "8");
+  r.card._onAction("food", "26");
+  assert.deepEqual([r.card._sel.mode, r.card._sel.target, r.card._sel.low, r.card._sel.pre, r.card._sel.oven], ["range", 70, 60, 0, ""]);
+  // deg F.
+  const tempF = { state: "70.0", attributes: { unit_of_measurement: "°F" } };
+  r = await mount({ ...IDLE, "sensor.temperature": tempF, "number.target_temperature": { state: "unknown", attributes: { unit_of_measurement: "°F" } }, "number.oven_temperature": { state: "32", attributes: { unit_of_measurement: "°F", min: 32 } } }, { unit: "°F" });
+  r.card._custom = custom;
+  r.card._onAction("food", "26");
+  assert.deepEqual([r.card._sel.target, r.card._sel.oven], [145, "248"]);
+  // Review S5: "Eigene" still picked after a start; update_cook changed the
+  // stored settings; the next fetch (no cook) takes them - not while edited.
+  r = await mount(IDLE);
+  r.hass.custom = { mode: "target", target: 60, low: null, pre_alarm: 0, oven_temperature: null };
+  r.card._fetchSession(null);
+  await flush();
+  r.card._onAction("food", "26");
+  await r.card._onAction("start");
+  r.hass.custom = { mode: "target", target: 65, low: null, pre_alarm: 5, oven_temperature: null };
+  r.card._fetchSession(null);
+  await flush();
+  assert.deepEqual([r.card._sel.target, r.card._sel.pre], [65, 5], "re-prefilled");
+  r.card._onAction("target", "1");
+  r.hass.custom = { ...r.hass.custom, target: 70 };
+  r.card._fetchSession(null);
+  await flush();
+  assert.equal(r.card._sel.target, 66, "an edit stays");
+  // Nothing stored: the defaults.
+  r = await mount(IDLE);
+  r.card._onAction("food", "26");
+  assert.deepEqual([r.card._sel.mode, r.card._sel.target, r.card._sel.low, r.card._sel.pre], ["target", 60, 50, 0]);
+
+  // Unreachable: the asymptote instead of a finish, no forecast.
+  const now = Date.now();
+  const st = {
+    ...IDLE,
+    "sensor.temperature": { state: "64.1", last_updated: new Date(now).toISOString() },
+    "sensor.cook_start": new Date(now - 60 * 60000).toISOString(),
+    "sensor.cook_food": "custom",
+    "number.target_temperature": "70",
+    "select.alarm_mode": "target",
+    "sensor.cook_eta": { state: "unreachable", attributes: { method: "curve", asymptote: 69.6, reason: "level", risen: true } },
+  };
+  r = await mount(st);
+  const eta = /<ib-part data-part="eta">([\s\S]*?)<\/ib-part>/.exec(r.html())[1];
+  // Review S3: A below the goal - "levelling off", A with one decimal near
+  // the goal (never "≈ 70" against 70).
+  assert.ok(eta.includes("Kurve flacht bei ≈\u00a069,6\u00a0°C ab – Ziel wohl nicht erreichbar"), eta);
+  assert.ok(!r.html().includes('class="forecast"'));
+  const { etaView } = Card.logic;
+  const en = localeOf({ locale: { language: "en" }, config: { unit_system: { temperature: "°F" } } });
+  assert.equal(etaView(st["sensor.cook_eta"], undefined, now, en, "°F", 158).unreachable, "Levelling off at ≈\u00a0157.3\u00a0°F – target likely out of reach");
+  // Far below the goal: whole degrees.
+  assert.equal(etaView({ state: "unreachable", attributes: { asymptote: 60, reason: "level" } }, undefined, now, en, "°C", 70).unreachable, "Levelling off at ≈\u00a060\u00a0°C – target likely out of reach");
+  // A above the goal, the time too uncertain: no temperature claimed.
+  const late = { state: "unreachable", attributes: { asymptote: 70.8, reason: "late" } };
+  assert.equal(etaView(late, undefined, now, en, "°C", 70).unreachable, "Target very late – time can't be estimated");
+  r = await mount({ ...st, "sensor.cook_eta": late });
+  assert.ok(r.html().includes("Ziel erst sehr spät – Zeit nicht schätzbar"));
+  scenarios++;
+}
+
+// 29. In-place part updates (morphPart): value-only changes keep the nodes
+//     (text and attributes updated), structure changes are replaced.
+{
+  const { morphPart, sameShape } = Card.logic;
+  // Minimal DOM nodes.
+  const text = (v) => ({ nodeType: 3, nodeValue: v });
+  const elem = (tagName, attrs = {}, children = []) => {
+    const a = new Map(Object.entries(attrs));
+    return {
+      nodeType: 1,
+      tagName,
+      childNodes: children,
+      get attributes() {
+        return [...a].map(([name, value]) => ({ name, value }));
+      },
+      hasAttribute: (n) => a.has(n),
+      getAttribute: (n) => (a.has(n) ? a.get(n) : null),
+      setAttribute: (n, v) => a.set(n, String(v)),
+      removeAttribute: (n) => a.delete(n),
+    };
+  };
+  const tree = (v, pct, extra) => [
+    elem("DIV", { class: "progress" }, [
+      elem("DIV", { class: "bar" }, [elem("DIV", { class: "fill", style: `transform:scaleX(${pct})`, ...extra })]),
+      elem("SPAN", { class: "pct" }, [text(v)]),
+    ]),
+  ];
+  const withTemplate = (source, fn) => {
+    const orig = globalThis.document.createElement;
+    globalThis.document.createElement = (n) => (n === "template" ? { set innerHTML(_v) {}, content: { childNodes: source } } : orig(n));
+    try {
+      return fn();
+    } finally {
+      globalThis.document.createElement = orig;
+    }
+  };
+  const host = { childNodes: tree("41 %", 0.41, { "data-x": "1" }) };
+  const [prog] = host.childNodes;
+  const fill = prog.childNodes[0].childNodes[0];
+  const pctText = prog.childNodes[1].childNodes[0];
+  // Value-only: same nodes, new text and attributes, a dropped attribute removed.
+  assert.equal(withTemplate(tree("42 %", 0.42, {}), () => morphPart(host, "x")), true);
+  assert.equal(host.childNodes[0], prog, "same element");
+  assert.equal(prog.childNodes[0].childNodes[0], fill, "same nested element");
+  assert.equal(prog.childNodes[1].childNodes[0], pctText, "same text node");
+  assert.equal(pctText.nodeValue, "42 %");
+  assert.equal(fill.getAttribute("style"), "transform:scaleX(0.42)");
+  assert.equal(fill.hasAttribute("data-x"), false);
+  // Structure change (another element): not morphed, the caller replaces.
+  const other = [elem("DIV", { class: "progress" }, [elem("SPAN", {}, [text("x")])])];
+  assert.equal(withTemplate(other, () => morphPart(host, "x")), false);
+  assert.equal(host.childNodes[0], prog, "untouched");
+  assert.equal(sameShape(tree("1", 1, {})[0], tree("2", 2, {})[0]), true);
+  // Without a DOM parser (here: node), never morphed.
+  assert.equal(morphPart(host, "<div></div>"), false);
   scenarios++;
 }
 

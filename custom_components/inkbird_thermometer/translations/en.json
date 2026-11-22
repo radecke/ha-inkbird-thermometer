@@ -174,18 +174,30 @@
           "estimating": "Estimating",
           "estimate": "Estimate",
           "stall": "Stall",
-          "done": "Done"
+          "done": "Done",
+          "unreachable": "Goal out of reach or very late"
         },
         "state_attributes": {
           "method": {
             "name": "Method",
             "state": {
               "line": "Straight line",
-              "newton": "Oven (Newton)"
+              "newton": "Oven (Newton)",
+              "curve": "Curve (no oven)"
             }
           },
           "reached_at": {
             "name": "Goal reached at"
+          },
+          "asymptote": {
+            "name": "Asymptote"
+          },
+          "reason": {
+            "name": "Reason",
+            "state": {
+              "level": "Levelling off below the goal",
+              "late": "Goal very late"
+            }
           }
         }
       },
@@ -289,6 +301,12 @@
     },
     "oven_out_of_range": {
       "message": "The oven temperature must be between {min} and {max}; {clear} (the minimum) clears it."
+    },
+    "value_not_in_mode": {
+      "message": "This value is not used in the chosen alarm mode (target: no lower limit; lower limit only: no target)."
+    },
+    "pre_alarm_not_in_range": {
+      "message": "A pre-alarm is only possible with a target alone, not with a range or a lower limit (as in the Inkbird app)."
     }
   },
   "selector": {
@@ -341,6 +359,28 @@
         "oven_temperature": {
           "name": "Oven temperature",
           "description": "Oven (chamber) temperature in °C, optional. With it, the estimated finish follows Newton's law of heating once the rise slows down (more accurate for long cooks). Not sent to the thermometer."
+        }
+      }
+    },
+    "update_cook": {
+      "name": "Change cooking settings",
+      "description": "Changes the running cook's alarm on the thermometer (target, range or lower limit, pre-alarm) without starting a new cook: start time, curve and stall state stay, the estimated finish follows the new values. Fields left out keep their current value.",
+      "fields": {
+        "target": {
+          "name": "Target",
+          "description": "Target (upper) temperature in °C."
+        },
+        "low": {
+          "name": "Lower limit",
+          "description": "Lower temperature in °C."
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "Alarm mode. Default: the running one. Lower limit only turns the pre-alarm off."
+        },
+        "pre_alarm": {
+          "name": "Pre-alarm",
+          "description": "Alarm this many °C before the target. Default: the running one."
         }
       }
     },

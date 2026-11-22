@@ -70,6 +70,14 @@ async def async_get_config_entry_diagnostics(
         "stall_seen": coordinator.stall_seen,
         "newton_latched": coordinator.newton_latched,
         "rise_reached": coordinator.tracker.rise_reached,
+        "rate_from": coordinator.tracker.rate_from,
+        # Curve model (method curve): fitted asymptote and time constant.
+        "curve_model": None
+        if coordinator.tracker.model is None
+        else {
+            "asymptote": round(coordinator.tracker.model[0], 1),
+            "tau_min": round(coordinator.tracker.model[1] / 60, 1),
+        },
         # Last valid estimate, held while no new one can be computed.
         "held_eta": None
         if coordinator.tracker.held is None

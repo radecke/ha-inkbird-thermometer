@@ -48,6 +48,7 @@ from custom_components.inkbird_thermometer.session import (
     ETA_HOLD,
     ETA_MAX_REMAINING,
     ETA_MIN_RISE,
+    ETA_MIN_SPAN,
     NEWTON_INFLECTION_MINUTES,
     STALL_CONFIRM,
     STALL_NEWTON_EXIT_FRACTION,
@@ -59,6 +60,7 @@ from custom_components.inkbird_thermometer.session import (
     eta_state,
     peak_rate,
     reference_max,
+    rise_index,
     rise_rate,
     stall_condition,
     update_stall,
@@ -164,7 +166,12 @@ def _simulate(
                 run.events.append(t)
         eta = run.tracker.eta(run.session, now.timestamp())
         assert eta is not None
-        run.states.append((t, eta[0], eta[1], eta[2], run.tracker.rise_reached, value))
+        # "Risen" = the rate's readings have started: the end of the probe's
+        # settling after the rise (rate_from, 0.5.0b2) plus ETA_MIN_SPAN.
+        # From there on the owner's rule holds: never estimating again.
+        since = run.tracker.rate_from
+        risen = since is not None and now.timestamp() >= since + ETA_MIN_SPAN
+        run.states.append((t, eta[0], eta[1], eta[2], risen, value))
         t += step
     return run
 
@@ -202,9 +209,20 @@ def test_never_estimating_after_the_rise(food, goal, oven, tau, start) -> None:
     after = run.after_rise()
     assert "estimating" not in after
     assert after[-1] == "done"
-    # The rise is the minute mean 6 deg C above the start.
-    first = next(t for t, *_, risen, _ in run.states if risen)
-    assert first < _first(core, start + ETA_MIN_RISE) + 130
+    # The rise counts on readings (two in a row 6 deg C above the start).
+    # Without a step (a smooth curve) the fast path applies: settled at the
+    # rise reading itself, the rate from there, the first estimate
+    # ETA_MIN_SPAN later - or when the fast path could decide (it needs
+    # SETTLE_CHECKS increases after the largest one), whichever is later.
+    rise = rise_index(run.tracker.curve, run.session.start_temperature)
+    rise_at = run.tracker.rise_at
+    assert rise_at is not None
+    assert run.tracker.rate_from == rise_at
+    assert core(rise_at - T0.timestamp()) >= start + ETA_MIN_RISE - 0.3
+    first = next(t for t, state, *_ in run.states if state == "estimate")
+    assert first >= rise_at - T0.timestamp() + ETA_MIN_SPAN
+    assert first <= rise_at - T0.timestamp() + ETA_MIN_SPAN + 3 * 60
+    assert run.tracker.curve[rise][0] < _first(core, start + ETA_MIN_RISE) + 60
 
 
 def test_never_estimating_through_a_stall() -> None:
@@ -233,14 +251,18 @@ def test_hold_expires_and_station() -> None:
     last = run.states[-1][0]
     now = T0.timestamp() + last
     # Readings stop: stale after 5 minutes, the estimate stays ...
-    assert tracker.eta(run.session, now + 600) == ("estimate", held.finish, "line")
-    assert tracker.eta(run.session, now + ETA_HOLD) == (
-        "estimate",
-        held.finish,
-        "line",
-    )
-    # ... until it is 30 minutes old.
-    assert tracker.eta(run.session, now + ETA_HOLD + 1)[0] == "estimating"
+    assert tracker.eta(run.session, now + 300) == ("estimate", held.finish, "line")
+    end = held.finish.timestamp()
+    assert end - now < ETA_HOLD
+    assert tracker.eta(run.session, end - 60) == ("estimate", held.finish, "line")
+    # ... until its finish has come (0.5.0b5: never a finish in the past) ...
+    assert tracker.eta(run.session, end)[0] == "estimating"
+    # ... or it is 30 minutes old (a finish still ahead).
+    far = HeldEta(T0 + timedelta(hours=3), "line", T0.timestamp())
+    waiting = ("estimating", None, None)
+    stamp = T0.timestamp() + ETA_HOLD
+    assert with_hold(waiting, far, stamp, risen=True)[0] == "estimate"
+    assert with_hold(waiting, far, stamp + 1, risen=True) == waiting
     # Probe in the station: estimating at once.
     assert tracker.eta(run.session, now + 60, station=True)[0] == "estimating"
     # Pure rule: done and stall are never replaced, a fresh estimate wins.
@@ -271,7 +293,10 @@ def test_rise_latched_no_flicker_at_threshold() -> None:
         return 26.0 + 0.03 * (t - 360) / 60 + 0.5 * math.sin(t / 20)
 
     run = _simulate(session, wobble, 0.5, noise=0.0)
-    after = run.after_rise()
+    # From the first estimate on (the wobble's first minute of readings can
+    # fall: no rate yet), never estimating again.
+    first = next(i for i, s in enumerate(run.states) if s[1] == "estimate")
+    after = [s[1] for s in run.states[first:]]
     assert after and "estimating" not in after
     # A reading below start + 6 after the rise still gives the estimate.
     readings = _ramp(0.5, 300, start=25.0)
@@ -394,7 +419,8 @@ def test_reseat_holds_the_estimate(drop: float, tau: int, oven: float | None) ->
     assert len(early) <= (1 if drop < 15 else 0)
     fresh = next(c for c in changed if c not in early)
     # Held up to the lowest reading (pull + 30 s) + 420 s + 300 s.
-    assert pull + 30 + ETA_DROP_SETTLE + 300 <= fresh[0] < pull + 13 * 60
+    # (+1 minute: the finish shown changes at most once a minute.)
+    assert pull + 30 + ETA_DROP_SETTLE + 300 <= fresh[0] <= pull + 14 * 60
     assert abs((fresh[1] - held).total_seconds()) <= 17 * 60
     for minute in range(151, 174):
         assert run.at(minute)[0] == "estimate"

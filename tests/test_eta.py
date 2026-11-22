@@ -116,7 +116,7 @@ def _ramp(rate_per_min: float, seconds: int, step: int = 5, start: float = 30.0)
 
 def test_constants() -> None:
     assert ETA_MIN_RISE == 6.0
-    assert ETA_MIN_SPAN == 120.0
+    assert ETA_MIN_SPAN == 60.0
     assert STALL_ENTER_FRACTION == pytest.approx(1 / 3)
     assert STALL_EXIT_RATE == 0.1
     assert STALL_NEWTON_FRACTION == 0.5
@@ -145,10 +145,11 @@ def test_eta_needs_six_degrees_rise() -> None:
     )
 
 
-def test_eta_needs_two_minutes() -> None:
+def test_eta_needs_one_minute() -> None:
+    """ETA_MIN_SPAN: 60 s of readings (0.5.0b2, was 120 s)."""
     s = _session(start_temperature=20.0)
-    assert eta_state(s, _ramp(1.0, 119, start=30))[0] == "estimating"
-    assert eta_state(s, _ramp(1.0, 120, start=30))[0] == "estimate"
+    assert eta_state(s, _ramp(1.0, 59, start=30))[0] == "estimating"
+    assert eta_state(s, _ramp(1.0, 60, start=30))[0] == "estimate"
 
 
 def test_eta_states() -> None:
@@ -648,13 +649,14 @@ async def test_steak_never_stalls(
     _feed(hass, coord, freezer, lambda t: 65 + 0.02 * t / 60, 30 * 60)
     await hass.async_block_till_done()
     assert events == []
-    # Goal 71.1 deg C, 0.02 deg C/min: a long but real estimate (about
-    # 4.5 h; no minimum rate any more, only the 24 h cap).
-    assert _state(hass, ETA) == "estimate"
-    assert hass.states.get(ETA).attributes["method"] == "line"
-    finish = dt_util.parse_datetime(_state(hass, FINISH))
-    remaining = (finish - dt_util.utcnow()).total_seconds()
-    assert 4 * 3600 < remaining < 5 * 3600
+    # Goal 71.1 deg C, the rise slowed to 0.02 deg C/min at 65: the curve
+    # model (0.5.0b5) puts the asymptote near 65, below the goal - "the goal
+    # may not be reached", with the asymptote; no stall for a steak.
+    state = hass.states.get(ETA)
+    assert state.state == "unreachable"
+    assert state.attributes["method"] == "curve"
+    assert 64 < state.attributes["asymptote"] < 71.1
+    assert _state(hass, FINISH) == STATE_UNKNOWN
 
 
 async def test_curve_saved_delayed_and_restored(

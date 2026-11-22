@@ -92,6 +92,7 @@ EVENT_TYPES: Final = (
 
 # Services
 SERVICE_START_COOK: Final = "start_cook"
+SERVICE_UPDATE_COOK: Final = "update_cook"
 SERVICE_FINISH_COOK: Final = "finish_cook"
 
 # Probe number used for all commands (the INT-11I-B has one probe).

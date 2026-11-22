@@ -17,6 +17,7 @@ from .const import (
     OVEN_MIN_C,
     SERVICE_FINISH_COOK,
     SERVICE_START_COOK,
+    SERVICE_UPDATE_COOK,
     TARGET_MAX_C,
     TARGET_MIN_C,
 )
@@ -60,6 +61,15 @@ START_COOK_SCHEMA = cv.make_entity_service_schema(
         vol.Optional(ATTR_OVEN_TEMPERATURE): vol.All(
             vol.Coerce(float), vol.Range(min=OVEN_MIN_C, max=OVEN_MAX_C)
         ),
+    }
+)
+# No defaults: a missing field keeps the running cook's value.
+UPDATE_COOK_SCHEMA = cv.make_entity_service_schema(
+    {
+        vol.Optional(ATTR_TARGET): _TEMPERATURE,
+        vol.Optional(ATTR_LOW): _TEMPERATURE,
+        vol.Optional(ATTR_MODE): vol.In(SERVICE_MODES),
+        vol.Optional(ATTR_PRE_ALARM): vol.In(PRE_ALARM_OPTIONS),
     }
 )
 FINISH_COOK_SCHEMA = cv.make_entity_service_schema({})
@@ -134,6 +144,18 @@ async def _async_start_cook(call: ServiceCall) -> None:
         )
 
 
+async def _async_update_cook(call: ServiceCall) -> None:
+    mode = call.data.get(ATTR_MODE)
+    pre_alarm = call.data.get(ATTR_PRE_ALARM)
+    for coordinator in await _coordinators(call):
+        await coordinator.async_update_cook(
+            None if mode is None else SERVICE_MODES[mode],
+            call.data.get(ATTR_TARGET),
+            call.data.get(ATTR_LOW),
+            pre_alarm_f=None if pre_alarm is None else PRE_ALARM_OPTIONS[pre_alarm],
+        )
+
+
 async def _async_finish_cook(call: ServiceCall) -> None:
     for coordinator in await _coordinators(call):
         await coordinator.async_clear_target()
@@ -144,6 +166,9 @@ def async_setup_services(hass: HomeAssistant) -> None:
     """Register the services (once, independent of config entries)."""
     hass.services.async_register(
         DOMAIN, SERVICE_START_COOK, _async_start_cook, schema=START_COOK_SCHEMA
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_UPDATE_COOK, _async_update_cook, schema=UPDATE_COOK_SCHEMA
     )
     hass.services.async_register(
         DOMAIN, SERVICE_FINISH_COOK, _async_finish_cook, schema=FINISH_COOK_SCHEMA

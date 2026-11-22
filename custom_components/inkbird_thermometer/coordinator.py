@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 import logging
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 from bleak.backends.characteristic import BleakGATTCharacteristic
 from bleak.backends.device import BLEDevice
@@ -73,6 +73,7 @@ from .protocol import (
     CMD_TARGET_ACK,
     CMD_TIMER,
     CMD_UNIT,
+    DONENESS_BYTES,
     DONENESS_NONE,
     ERROR_NOT_AUTHENTICATED,
     FOOD_CUSTOM,
@@ -284,6 +285,9 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
         self._own_write = False
         # Finished cooks (second store), for later learning.
         self.cook_history: list[dict[str, Any]] = []
+        # Last custom ("Eigene") settings started or changed, deg C, for the
+        # card's start form (custom_settings); stored with the history.
+        self.custom_settings: dict[str, Any] | None = None
         self._history_store: Store[dict[str, Any]] = Store(
             hass, HISTORY_STORAGE_VERSION, history_storage_key(entry.entry_id)
         )
@@ -833,7 +837,7 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
 
     async def _async_command(
         self,
-        writes: Sequence[bytes],
+        writes: Sequence[bytes] | Callable[[], Sequence[bytes]],
         response_cmd: int | None,
         *,
         before_write: Callable[[], None] | None = None,
@@ -842,8 +846,10 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
 
         Waits for a frame ``response_cmd`` (None: the command has no answer).
         Re-authenticates once when the device reports "not authenticated".
-        ``before_write`` runs with the command lock held, after the
-        initialization, directly before the writes.
+        ``writes`` may be a function: it is called with the command lock
+        held, after the initialization (values of the state at that time;
+        it may raise to cancel). ``before_write`` runs after it, directly
+        before the writes.
         """
         async with self._command_lock:
             for attempt in range(2):
@@ -852,6 +858,8 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
                         await self._async_authenticate()
                     if not self._initialized:
                         await self._async_initialize()
+                    if callable(writes):
+                        writes = writes()
                     if before_write is not None:
                         before_write()
                     if response_cmd is None:
@@ -891,31 +899,29 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
         session (values, no new cook). Every ack of this write is ``own``:
         no restart from the Inkbird app.
         """
-        if mode & MODE_HIGH and high_f100 is None:
-            raise _validation_error("target_required")
-        if mode & MODE_LOW and low_f100 is None:
-            raise _validation_error("low_required")
-        if (
-            mode == MODE_RANGE
-            and high_f100 is not None
-            and low_f100 is not None
-            and low_f100 >= high_f100
-        ):
-            raise _validation_error("low_not_below_target")
-        try:
-            data = build_cook(
-                mode,
-                high_f100 or 0,
-                low_f100 or 0,
-                pre_alarm_f=pre_alarm_f,
-                doneness=doneness,
-                food=food,
-                probe=PROBE,
-            )
-        except ValueError as err:
-            raise _validation_error("out_of_range") from err
+        cook = _Cook(mode, high_f100, low_f100, pre_alarm_f, doneness, food)
+        _cook_frame(cook)  # validation errors before connecting
+        await self._async_cook_resolved(
+            lambda: cook, new_session=new_session, oven_temperature=oven_temperature
+        )
+
+    async def _async_cook_resolved(
+        self,
+        resolve: Callable[[], _Cook],
+        *,
+        new_session: bool = False,
+        oven_temperature: float | None = None,
+    ) -> None:
+        """_async_cook with the values from ``resolve``, called with the
+        command lock held (after a queued command, on the state it left)."""
         self._failed_write = None
         armed = False
+        data = b""
+
+        def _writes() -> list[bytes]:
+            nonlocal data
+            data = _cook_frame(resolve())
+            return [data]
 
         def _arm() -> None:
             nonlocal armed
@@ -926,7 +932,7 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
                 self._pending_oven_temperature = oven_temperature
 
         try:
-            await self._async_command([data], CMD_TARGET_ACK, before_write=_arm)
+            await self._async_command(_writes, CMD_TARGET_ACK, before_write=_arm)
         except HomeAssistantError:
             if armed and self._own_write:
                 # Written, but no (good) answer: remember the ack it would
@@ -980,6 +986,8 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
         sent with the app's exact deg F value. The acked target starts a
         new session, even while one runs.
         """
+        if mode != MODE_HIGH and pre_alarm_f:
+            raise _validation_error("pre_alarm_not_in_range")
         if high_f100 is None and high is not None:
             high_f100 = celsius_to_f100(high)
         await self._async_cook(
@@ -991,6 +999,128 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
             food=food,
             new_session=True,
             oven_temperature=oven_temperature,
+        )
+        if food == FOOD_CUSTOM:
+            # As the device took them (whole deg F), like update_cook.
+            session = self.session
+            target = high if mode & MODE_HIGH else None
+            lower = low if mode & MODE_LOW else None
+            if session is not None:
+                target, lower = session.target, session.low
+            self._remember_custom(
+                mode, target, lower, _pre_alarm_c(pre_alarm_f), oven_temperature
+            )
+
+    async def async_update_cook(
+        self,
+        mode: int | None = None,
+        high: float | None = None,
+        low: float | None = None,
+        *,
+        pre_alarm_f: int | None = None,
+    ) -> None:
+        """Change the running cook's settings (service ``update_cook``).
+
+        Writes target, lower limit, mode and pre-alarm like start_cook (same
+        frames), but no new session: start, curve, stall state and history
+        stay, the ETA follows the new goal. The values are resolved with the
+        command lock held (_update_values): a cook finished or replaced by a
+        command queued before this one is not touched (no_session).
+        """
+        session = self.session
+        if session is None:
+            raise _validation_error("no_session")
+        started = session.started
+        sent: list[_Cook] = []
+
+        def _values() -> _Cook:
+            sent.append(self._update_values(started, mode, high, low, pre_alarm_f))
+            return sent[-1]
+
+        await self._async_cook_resolved(_values)
+        session = self.session
+        if sent and session is not None and sent[-1].food == FOOD_CUSTOM:
+            # The custom settings follow (as sent: the device rounds to
+            # whole deg F, the session has its answer).
+            cook = sent[-1]
+            self._remember_custom(
+                cook.mode,
+                session.target,
+                session.low,
+                _pre_alarm_c(cook.pre_alarm_f),
+                session.oven_temperature,
+            )
+
+    def _update_values(
+        self,
+        started: datetime,
+        mode: int | None,
+        high: float | None,
+        low: float | None,
+        pre_alarm_f: int | None,
+    ) -> _Cook:
+        """Values of update_cook on the current state (command lock held).
+
+        No mode: the running one, or range when a value of the other bound
+        is given (like start_cook: target + low). A given value the mode does
+        not use is refused, never dropped. Missing values keep the running
+        ones: the device's (last ack, 0x24), else the session's (after a
+        restart before the device has answered). Food and doneness stay.
+        The pre-alarm exists in target mode only, as in the Inkbird app
+        (INT11iCustomPresetActivity: lower limit and pre-alarm exclude each
+        other): range and lower limit only send it off, a pre-alarm given
+        with either is refused.
+        """
+        session = self.session
+        if session is None or session.started != started:
+            raise _validation_error("no_session")
+        data = self.data
+        if mode is None:
+            mode = data.target_mode or session.mode
+            if (low is not None and not mode & MODE_LOW) or (
+                high is not None and not mode & MODE_HIGH
+            ):
+                mode = MODE_RANGE
+        elif (high is not None and not mode & MODE_HIGH) or (
+            low is not None and not mode & MODE_LOW
+        ):
+            raise _validation_error("value_not_in_mode")
+        current_high, current_low = self._current_f100()
+        high_f100 = (
+            celsius_to_f100(high)
+            if high is not None
+            else current_high or self._last_high_f100 or _opt_f100(session.target)
+        )
+        low_f100 = (
+            celsius_to_f100(low)
+            if low is not None
+            else current_low or self._last_low_f100 or _opt_f100(session.low)
+        )
+        if mode != MODE_HIGH and pre_alarm_f:
+            raise _validation_error("pre_alarm_not_in_range")
+        if mode != MODE_HIGH:
+            pre_alarm_f = 0
+        elif pre_alarm_f is None:
+            pre_alarm_f = data.pre_alarm_f
+        if pre_alarm_f is None:
+            pre_alarm_f = PRE_ALARM_F.get(session.pre_alarm or 0, 0)
+        if data.target_mode and data.food is not None:
+            food = data.food
+            doneness = data.doneness if data.doneness is not None else DONENESS_NONE
+        else:
+            food = FOOD_CUSTOM if session.food_index is None else session.food_index + 1
+            doneness = (
+                DONENESS_NONE
+                if session.doneness_index is None
+                else DONENESS_BYTES[session.doneness_index]
+            )
+        return _Cook(
+            mode,
+            high_f100 if mode & MODE_HIGH else None,
+            low_f100 if mode & MODE_LOW else None,
+            pre_alarm_f,
+            doneness,
+            food,
         )
 
     async def async_set_target(self, celsius: float) -> None:
@@ -1032,7 +1162,13 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
         )
 
     async def async_set_pre_alarm(self, pre_alarm_f: int) -> None:
-        """Pre-alarm: re-sent with the running target, alone otherwise."""
+        """Pre-alarm: re-sent with the running target, alone otherwise.
+
+        Not with a range or a lower limit alone (as in the Inkbird app, see
+        _update_values); "off" is always accepted.
+        """
+        if pre_alarm_f and self.data.target_mode in (MODE_RANGE, MODE_LOW):
+            raise _validation_error("pre_alarm_not_in_range")
         if self.data.target_mode:
             high, low = self._current_f100()
             extras = self._current_extras() | {"pre_alarm_f": pre_alarm_f}
@@ -1067,6 +1203,8 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
         history = await self._history_store.async_load()
         if history and isinstance(history.get("cooks"), list):
             self.cook_history = [c for c in history["cooks"] if isinstance(c, dict)]
+        if history and isinstance(history.get("custom"), dict):
+            self.custom_settings = _custom_from_data(history["custom"])
 
     @property
     def session_progress(self) -> float | None:
@@ -1117,6 +1255,15 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
     def session_eta(self) -> tuple[str, datetime | None, str | None] | None:
         """ETA state, finish and method (CookTracker.eta)."""
         return self.tracker.eta(
+            self.session,
+            dt_util.utcnow().timestamp(),
+            station=self.probe_in_station,
+        )
+
+    @property
+    def session_forecast(self) -> list[list[float]] | None:
+        """Forecast curve of the estimate (CookTracker.forecast)."""
+        return self.tracker.forecast(
             self.session,
             dt_util.utcnow().timestamp(),
             station=self.probe_in_station,
@@ -1223,7 +1370,11 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
             "low": ack.low_celsius,
             "food_index": food_index_from_byte(ack.food),
             "doneness_index": doneness_index_from_byte(ack.doneness),
-            "pre_alarm": _pre_alarm_c(self.data.pre_alarm_f),
+            # Not known yet (0x24 not answered since the reconnect): the
+            # session keeps its stored value; the 0x24 answer sets it.
+            "pre_alarm": _pre_alarm_c(self.data.pre_alarm_f)
+            if self.data.pre_alarm_f is not None or self.session is None
+            else self.session.pre_alarm,
         }
         temperature = None if self.probe_in_station else self.data.temperature
         restarted = (
@@ -1284,8 +1435,11 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
                 or session.oven_temperature != old.oven_temperature
             )
         ):
-            # The held estimate was for the old goal or oven temperature.
+            # The held estimate was for the old goal or oven temperature; the
+            # curve model's guards depend on the goal: at once, not a
+            # minute later.
             self.tracker.held = None
+            self.tracker.refit(session)
         self.session = session
         if save_now:
             self.config_entry.async_create_task(
@@ -1323,8 +1477,42 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
         self.cook_history = history
         self.config_entry.async_create_task(
             self.hass,
-            self._history_store.async_save({"cooks": self.cook_history}),
+            self._history_store.async_save(self._history_data()),
             f"{DOMAIN} save cook history",
+        )
+
+    @callback
+    def _history_data(self) -> dict[str, Any]:
+        """History store content: the finished cooks and the custom
+        settings."""
+        return {"cooks": self.cook_history, "custom": self.custom_settings}
+
+    @callback
+    def _remember_custom(
+        self,
+        mode: int,
+        target: float | None,
+        low: float | None,
+        pre_alarm: int | None,
+        oven_temperature: float | None,
+    ) -> None:
+        """Store the custom settings of a cook (start_cook / update_cook with
+        the custom food): mode, target, lower limit, pre-alarm (deg C option,
+        target mode only) and oven temperature, all deg C."""
+        settings = {
+            "mode": _CUSTOM_MODES.get(mode, "target"),
+            "target": None if target is None else round(target, 1),
+            "low": None if low is None else round(low, 1),
+            "pre_alarm": pre_alarm if mode == MODE_HIGH and pre_alarm else 0,
+            "oven_temperature": oven_temperature,
+        }
+        if settings == self.custom_settings:
+            return
+        self.custom_settings = settings
+        self.config_entry.async_create_task(
+            self.hass,
+            self._history_store.async_save(self._history_data()),
+            f"{DOMAIN} save custom settings",
         )
 
     @callback
@@ -1400,6 +1588,70 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
         if not name or len(name.encode()) > NAME_MAX_BYTES:
             raise _validation_error("name_too_long", {"max": str(NAME_MAX_BYTES)})
         await self._async_command([build_name(name), QUERY_NAME], CMD_NAME)
+
+
+class _Cook(NamedTuple):
+    """Values of one target write (build_cook)."""
+
+    mode: int
+    high_f100: int | None
+    low_f100: int | None
+    pre_alarm_f: int
+    doneness: int
+    food: int
+
+
+def _cook_frame(cook: _Cook) -> bytes:
+    """Validated target + pre-alarm frames of ``cook``.
+
+    The pre-alarm is sent with a target alone only, every other mode sends
+    it off (as the Inkbird app, INT11iCustomPresetActivity): one place for
+    every path (number and select entities included).
+    """
+    if cook.mode & MODE_HIGH and cook.high_f100 is None:
+        raise _validation_error("target_required")
+    if cook.mode & MODE_LOW and cook.low_f100 is None:
+        raise _validation_error("low_required")
+    if (
+        cook.mode == MODE_RANGE
+        and cook.high_f100 is not None
+        and cook.low_f100 is not None
+        and cook.low_f100 >= cook.high_f100
+    ):
+        raise _validation_error("low_not_below_target")
+    try:
+        return build_cook(
+            cook.mode,
+            cook.high_f100 or 0,
+            cook.low_f100 or 0,
+            pre_alarm_f=cook.pre_alarm_f if cook.mode == MODE_HIGH else 0,
+            doneness=cook.doneness,
+            food=cook.food,
+            probe=PROBE,
+        )
+    except ValueError as err:
+        raise _validation_error("out_of_range") from err
+
+
+def _opt_f100(celsius: float | None) -> int | None:
+    return None if celsius is None else celsius_to_f100(celsius)
+
+
+_CUSTOM_MODES = {MODE_HIGH: "target", MODE_RANGE: "range", MODE_LOW: "low"}
+
+
+def _custom_from_data(data: dict[str, Any]) -> dict[str, Any] | None:
+    """Stored custom settings; None for unusable data."""
+    mode = data.get("mode")
+    if mode not in _CUSTOM_MODES.values():
+        return None
+    out: dict[str, Any] = {"mode": mode}
+    for key in ("target", "low", "oven_temperature"):
+        value = data.get(key)
+        out[key] = float(value) if isinstance(value, (int, float)) else None
+    pre = data.get("pre_alarm")
+    out["pre_alarm"] = pre if pre in PRE_ALARM_F and mode == "target" else 0
+    return out
 
 
 def _pre_alarm_c(pre_alarm_f: int | None) -> int | None:

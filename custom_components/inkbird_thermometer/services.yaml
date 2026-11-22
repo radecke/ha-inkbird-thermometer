@@ -64,6 +64,47 @@ start_cook:
           step: 1
           unit_of_measurement: "°C"
           mode: box
+update_cook:
+  target:
+    entity:
+      integration: inkbird_thermometer
+  fields:
+    target:
+      example: 62
+      selector:
+        number:
+          min: 0
+          max: 150
+          step: 1
+          unit_of_measurement: "°C"
+          mode: box
+    low:
+      example: 50
+      selector:
+        number:
+          min: 0
+          max: 150
+          step: 1
+          unit_of_measurement: "°C"
+          mode: box
+    mode:
+      selector:
+        select:
+          translation_key: cook_mode
+          options:
+            - target
+            - range
+            - low
+    pre_alarm:
+      selector:
+        select:
+          translation_key: pre_alarm
+          options:
+            - "off"
+            - "5"
+            - "10"
+            - "20"
+            - "30"
 finish_cook:
   target:
     entity:

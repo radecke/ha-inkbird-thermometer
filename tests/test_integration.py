@@ -829,18 +829,18 @@ async def test_start_cook_service_modes(
     _, device = _attach(coord)
     target = {"device_id": _device_id(hass, entry)}
 
-    # Range with pre-alarm 5 deg C (9 deg F): INT11iCustomPresetModel layout.
+    # Range (no pre-alarm, as in the app): INT11iCustomPresetModel layout.
     await hass.services.async_call(
         DOMAIN,
         "start_cook",
-        {**target, "target": 60, "low": 50, "pre_alarm": "5"},
+        {**target, "target": 60, "low": 50},
         blocking=True,
     )
-    assert device.written[-1] == bytes.fromhex("09010111b036a82f001b06230109000000")
+    assert device.written[-1] == bytes.fromhex("09010111b036a82f001b06230100000000")
     assert _state(hass, TARGET) == "60.0"
     assert _state(hass, LOW) == "50.0"
     assert _state(hass, ALARM_MODE) == "range"
-    assert _state(hass, PRE_ALARM) == "5"
+    assert _state(hass, PRE_ALARM) == "off"
 
     # Target with food 2 (chicken) and doneness 3 (05); verified high layout.
     await hass.services.async_call(

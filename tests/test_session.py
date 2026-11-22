@@ -218,8 +218,8 @@ def test_eta_unknown_cases() -> None:
     # slow but finite rise gives one (no minimum rate).
     assert estimate_finish(s, _ramp(0.02, 300)) is None
     assert estimate_finish(s, _ramp(0.04, 300)) is not None
-    assert estimate_finish(s, _ramp(1.0, 115)) is None  # < 120 s of data
-    assert estimate_finish(s, _ramp(1.0, 120, step=60)) is not None  # 3 points
+    assert estimate_finish(s, _ramp(1.0, 55)) is None  # < 60 s of data
+    assert estimate_finish(s, _ramp(1.0, 60, step=30)) is not None  # 3 points
     assert estimate_finish(s, _ramp(1.0, 120, step=120)) is None  # 2 points
     assert estimate_finish(s, []) is None
     assert estimate_finish(None, _ramp(1.0, 300)) is None
@@ -340,19 +340,21 @@ async def test_progress_and_eta_follow_readings(
     # Only 2 deg C above the start: no number yet.
     assert _state(hass, ETA) == "estimating"
     assert _state(hass, FINISH) == STATE_UNKNOWN
-    # 6 more minutes: 8 deg C above the start.
-    for step in range(13, 49):
+    # 8 more minutes: 10 deg C above the start. The rise minute (6:00-7:00,
+    # mean 36.4) ends at 7:00; the rate counts readings from there and needs
+    # ETA_MIN_SPAN (1 minute) of them.
+    for step in range(13, 61):
         freezer.tick(10)
         coord.handle_notification(CHAR_TEMPERATURE, _temp_frame(30 + step / 6))
     await hass.async_block_till_done()
     state = hass.states.get(ETA)
     assert state.state == "estimate"
     assert state.attributes["method"] == "line"
-    # 22 deg C left at 1 deg C/min from 17:08 -> 17:30.
+    # 20 deg C left at 1 deg C/min from 17:10 -> 17:30.
     eta = dt_util.parse_datetime(_state(hass, FINISH))
     assert abs((eta - (T0 + timedelta(minutes=30))).total_seconds()) <= 60
-    # Seven completed minutes in the curve, means of each minute.
-    assert [o for o, _ in coord.curve] == [0, 60, 120, 180, 240, 300, 360, 420]
+    # Ten completed minutes in the curve, means of each minute.
+    assert [o for o, _ in coord.curve] == [i * 60 for i in range(10)]
     assert coord.curve[1][1] == 31.4  # 31.0 ... 31.83
 
 
@@ -469,12 +471,16 @@ async def test_websocket_commands(
         {"id": 2, "type": f"{DOMAIN}/session", "device_id": _device_id(hass, entry)}
     )
     msg = await ws.receive_json()
-    assert msg["result"] == {"entry_id": entry.entry_id, "session": None}
+    assert msg["result"] == {
+        "entry_id": entry.entry_id,
+        "session": None,
+        "custom": None,
+    }
 
     await hass.services.async_call(
         DOMAIN,
         "start_cook",
-        {"entity_id": TEMP, "target": 60, "low": 50, "pre_alarm": "10"},
+        {"entity_id": TEMP, "target": 60, "low": 50},
         blocking=True,
     )
     await ws.send_json({"id": 3, "type": f"{DOMAIN}/session", "entity_id": TEMP})
@@ -482,8 +488,16 @@ async def test_websocket_commands(
     session = msg["result"]["session"]
     assert session["mode"] == MODE_RANGE
     assert session["target"] == 60.0 and session["low"] == 50.0
-    assert session["pre_alarm"] == 10
+    assert session["pre_alarm"] == 0  # no pre-alarm in range mode
     assert session["food_index"] == 26
+    # The custom settings of that start (deg C), for the card's form.
+    assert msg["result"]["custom"] == {
+        "mode": "range",
+        "target": 60.0,
+        "low": 50.0,
+        "pre_alarm": 0,
+        "oven_temperature": None,
+    }
 
     await ws.send_json({"id": 4, "type": f"{DOMAIN}/session", "device_id": "nope"})
     msg = await ws.receive_json()

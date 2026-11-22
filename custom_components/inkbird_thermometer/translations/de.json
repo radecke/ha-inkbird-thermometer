@@ -174,18 +174,30 @@
           "estimating": "schätzt",
           "estimate": "Schätzung",
           "stall": "Stall",
-          "done": "fertig"
+          "done": "fertig",
+          "unreachable": "Ziel nicht oder erst sehr spät erreichbar"
         },
         "state_attributes": {
           "method": {
             "name": "Methode",
             "state": {
               "line": "Gerade",
-              "newton": "Garraum (Newton)"
+              "newton": "Garraum (Newton)",
+              "curve": "Kurve (ohne Garraum)"
             }
           },
           "reached_at": {
             "name": "Ziel erreicht um"
+          },
+          "asymptote": {
+            "name": "Grenztemperatur"
+          },
+          "reason": {
+            "name": "Grund",
+            "state": {
+              "level": "Flacht unter dem Ziel ab",
+              "late": "Ziel erst sehr spät"
+            }
           }
         }
       },
@@ -289,6 +301,12 @@
     },
     "oven_out_of_range": {
       "message": "Die Garraumtemperatur muss zwischen {min} und {max} liegen; {clear} (das Minimum) löscht sie."
+    },
+    "value_not_in_mode": {
+      "message": "Dieser Wert wird im gewählten Alarmmodus nicht verwendet (Ziel: keine Untergrenze; Nur Untergrenze: kein Ziel)."
+    },
+    "pre_alarm_not_in_range": {
+      "message": "Eine Vorwarnung gibt es nur mit einem Ziel allein, nicht mit einem Bereich oder einer Untergrenze (wie in der Inkbird-App)."
     }
   },
   "selector": {
@@ -341,6 +359,28 @@
         "oven_temperature": {
           "name": "Garraumtemperatur",
           "description": "Garraum- (Ofen-/Smoker-)temperatur in °C, optional. Damit folgt die voraussichtliche Fertigzeit dem Newtonschen Erwärmungsgesetz, sobald der Anstieg abflacht (genauer bei langen Garvorgängen). Wird nicht ans Thermometer gesendet."
+        }
+      }
+    },
+    "update_cook": {
+      "name": "Gareinstellungen ändern",
+      "description": "Ändert den Alarm des laufenden Garvorgangs am Thermometer (Ziel, Bereich oder Untergrenze, Vorwarnung), ohne einen neuen Garvorgang zu starten: Startzeit, Verlauf und Plateau bleiben, die voraussichtliche Fertigzeit folgt den neuen Werten. Weggelassene Felder behalten ihren Wert.",
+      "fields": {
+        "target": {
+          "name": "Ziel",
+          "description": "Ziel- (Ober-)temperatur in °C."
+        },
+        "low": {
+          "name": "Untergrenze",
+          "description": "Untere Temperatur in °C."
+        },
+        "mode": {
+          "name": "Modus",
+          "description": "Alarmmodus. Standard: der laufende. Nur Untergrenze schaltet die Vorwarnung aus."
+        },
+        "pre_alarm": {
+          "name": "Vorwarnung",
+          "description": "Alarm so viele °C vor dem Ziel. Standard: die laufende."
         }
       }
     },

@@ -27,7 +27,7 @@ from . import presets
 from .coordinator import InkbirdConfigEntry, InkbirdCoordinator, InkbirdData
 from .entity import InkbirdEntity
 from .protocol import BIT_TIMER_RUNNING, status_bit
-from .session import ETA_ESTIMATE, ETA_STATES
+from .session import ETA_ESTIMATE, ETA_STATES, ETA_UNREACHABLE, METHOD_CURVE
 
 PARALLEL_UPDATES = 0
 
@@ -213,6 +213,11 @@ class InkbirdSessionSensor(InkbirdEntity, SensorEntity):
     """Value of the cooking session."""
 
     entity_description: InkbirdSessionSensorEntityDescription
+    # cook_eta's forecast: a view of the current estimate, worthless in the
+    # history; recorded, every new curve would be a new attributes row.
+    # The asymptote of the curve model (method curve) is refitted every
+    # minute: not recorded either.
+    _unrecorded_attributes = frozenset({"forecast", "asymptote"})
 
     @property
     def available(self) -> bool:
@@ -226,14 +231,36 @@ class InkbirdSessionSensor(InkbirdEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
-        """cook_eta: the method (line / newton) while there is an estimate,
-        and ``reached_at`` (ISO time) once the goal was reached."""
+        """cook_eta: ``risen`` (the probe has risen ETA_MIN_RISE: the card
+        names the rise only before that; changes once per cook), the method
+        (line / newton / curve, with the fitted ``asymptote`` deg C for
+        curve) and the forecast curve ([[unix s, deg C], ...] up to
+        the finish) while there is an estimate; method curve and the
+        asymptote in state unreachable; ``reached_at`` (ISO time) once the
+        goal was reached."""
         if self.entity_description.key != "cook_eta":
             return None
         attributes: dict[str, Any] = {}
         eta = self.coordinator.session_eta
+        if eta is not None:
+            attributes["risen"] = self.coordinator.tracker.rise_reached
+        if eta is not None and eta[0] == ETA_UNREACHABLE:
+            # The goal may not be reached: method curve and the asymptote
+            # (the card shows it instead of a time).
+            attributes["method"] = eta[2]
+            # level: A at or below the goal; late: above it, the time too
+            # uncertain.
+            attributes["reason"] = self.coordinator.tracker.unreachable_reason
+            model = self.coordinator.tracker.model
+            if model is not None:
+                attributes["asymptote"] = round(model[0], 1)
         if eta is not None and eta[0] == ETA_ESTIMATE:
             attributes["method"] = eta[2]
+            model = self.coordinator.tracker.model
+            if eta[2] == METHOD_CURVE and model is not None:
+                attributes["asymptote"] = round(model[0], 1)
+            if (forecast := self.coordinator.session_forecast) is not None:
+                attributes["forecast"] = forecast
         session = self.coordinator.session
         if session is not None and session.reached_at is not None:
             attributes["reached_at"] = session.reached_at.isoformat()
