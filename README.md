@@ -22,11 +22,11 @@ It connects through Home Assistant's Bluetooth stack, so it works with a local a
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/radecke/ha-inkbird-thermometer/main/docs/card-running-dark.png">
-  <img alt="Simulated: cook card during a cook: Roasts, medium rare, target 54 °C, 41 °C core, ready at 6:55 PM, 35 min remaining (oven-based), temperature curve" src="https://raw.githubusercontent.com/radecke/ha-inkbird-thermometer/main/docs/card-running-light.png" width="480">
+  <img alt="Simulated: cook card during a cook: Roasts, medium rare, target 54 °C, 41 °C core, ready at 6:55 PM, 35 min remaining (oven-based), temperature curve" src="https://raw.githubusercontent.com/radecke/ha-inkbird-thermometer/main/docs/card-running-light.png" width="100%">
 </picture>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/radecke/ha-inkbird-thermometer/main/docs/card-start-dark.png">
-  <img alt="Simulated: cook card start form: food tiles, Roasts selected, doneness medium rare 54 °C, probe at 5 °C, optional oven temperature, Start" src="https://raw.githubusercontent.com/radecke/ha-inkbird-thermometer/main/docs/card-start-light.png" width="480">
+  <img alt="Simulated: cook card start form: food tiles, Roasts selected, doneness medium rare 54 °C, probe at 5 °C, optional oven temperature, Start" src="https://raw.githubusercontent.com/radecke/ha-inkbird-thermometer/main/docs/card-start-light.png" width="100%">
 </picture>
 
 *Simulated cook (not measured): Roasts, medium rare (54 °C), oven 160 °C, probe started at 5 °C. Rendered from the card in this repository with Home Assistant's default theme.*
@@ -40,22 +40,22 @@ Before you start:
 - A working [Bluetooth](https://www.home-assistant.io/integrations/bluetooth/) setup: a local adapter or an ESPHome Bluetooth proxy that supports **active connections**.
 - **Close the Inkbird phone app** (or turn off Bluetooth on the phone): the thermometer accepts only one Bluetooth connection at a time.
 
-### HACS (custom repository)
+### HACS (recommended)
 
-Once Inkbird Thermometer is in the HACS default list, skip steps 2–3: search for **Inkbird Thermometer** in HACS, open it and continue with step 5.
+1. In HACS, search for **Inkbird Thermometer**.
+2. Download it and restart Home Assistant.
 
-1. Open **HACS** in Home Assistant.
-2. Open the menu **⋮** (top right) → **Custom repositories**.
-3. Enter the URL `https://github.com/radecke/ha-inkbird-thermometer`, choose the type **Integration** and click **Add**.
-4. Search for **Inkbird Thermometer** in HACS and open it.
-5. Click **Download** and confirm.
-6. Restart Home Assistant.
-7. Go to **Settings → Devices & services**: the switched-on thermometer is discovered and shown there; click **Add** and confirm. If it does not appear, use **Add integration → Inkbird Thermometer**.
+### HACS custom repository (fallback)
+
+If the integration does not show up in the search yet:
+
+1. In HACS, open the menu → **Custom repositories**.
+2. Add `https://github.com/radecke/ha-inkbird-thermometer` with type **Integration**.
+3. Download **Inkbird Thermometer** and restart Home Assistant.
 
 ### Manual
 
-1. Copy `custom_components/inkbird_thermometer` from this repository into your `config/custom_components/` folder.
-2. Restart Home Assistant and continue with step 7 above.
+Copy `custom_components/inkbird_thermometer` into your `config/custom_components/` folder and restart Home Assistant.
 
 ### Uninstalling
 
@@ -301,6 +301,8 @@ All colours come from the theme; the layout switches to two columns from 720 px 
 The model is taken from the advertised Bluetooth name. Feedback on the untested models is welcome via [issues](https://github.com/radecke/ha-inkbird-thermometer/issues), ideally with the diagnostics attached.
 
 ## Setup
+
+After installing and restarting, go to **Settings → Devices & services**: the switched-on thermometer is discovered and shown there; click **Add** and confirm. If it does not appear, use **Add integration → Inkbird Thermometer**.
 
 Turn the thermometer on. Home Assistant discovers it by its name (`INT-11I-B…`, `ISVT-11-B…`, or `INKBIRD` together with service `ff00`); confirm the discovery. Devices that advertise only as `INKBIRD` with service `ff00` are offered too, because the INT-11I-B advertises like that in pairing mode; other Inkbird models that advertise the same way are offered as well but are expected to fail at login (authentication); they are not supported. You can also add it via **Settings → Devices & services → Add integration → Inkbird Thermometer**. The device keeps the advertised name (e.g. `INT-11I-B`), so the entity IDs start with `…int_11i_b_`.
 
