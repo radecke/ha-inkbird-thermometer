@@ -282,10 +282,6 @@ The unique IDs of all other entities, the events and the services do not change.
 
 - The pre-alarm works only in target mode, as in the Inkbird app. `start_cook` and `update_cook` do not accept a pre-alarm with a range or a lower limit only. The card hides the pre-alarm in these modes.
 - The device works in whole °F. The integration rounds temperatures in °C to the nearest °F, so the shown value can differ slightly (37 °C → 99 °F → 37.2 °C).
-- The permitted target range of the device is unknown. The entities accept 0–150 °C.
-- It is not tested if the Inkbird app can connect while Home Assistant is connected.
-- Several thermometers in one Home Assistant installation are untested. The services and the card take a `device_id`.
-- A probe that lies on a hot grate, or that is warm before you put it into the food, can reach the goal early or distort the first estimate.
 - When the fire stops on a large cut, the integration can detect a short false stall. The card then shows *Estimating* while the meat cools.
 - The count-up timer starts to count again after a Home Assistant restart or a reconnect.
 - To mute a timer that rings without a running cook, open the *Timer* section of the card first.
