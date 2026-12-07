@@ -97,6 +97,9 @@
       "low_temperature": {
         "name": "Untergrenze"
       },
+      "pre_alarm": {
+        "name": "Vorwarnung"
+      },
       "timer_duration": {
         "name": "Timerdauer"
       },
@@ -115,16 +118,6 @@
           "target": "Zielwert",
           "range": "Bereich",
           "low": "Nur Untergrenze"
-        }
-      },
-      "pre_alarm": {
-        "name": "Vorwarnung",
-        "state": {
-          "off": "Aus",
-          "5": "5 °C",
-          "10": "10 °C",
-          "20": "20 °C",
-          "30": "30 °C"
         }
       },
       "display_unit": {
@@ -192,6 +185,12 @@
           "asymptote": {
             "name": "Grenztemperatur"
           },
+          "raw_finish": {
+            "name": "Rohe Fertig-Zeit"
+          },
+          "finish_at_least": {
+            "name": "Frühestens"
+          },
           "reason": {
             "name": "Grund",
             "state": {
@@ -207,44 +206,77 @@
       "cook_food": {
         "name": "Gargut",
         "state": {
+          "beef_steak": "Rindersteak",
+          "roast_beef": "Roastbeef",
+          "beef_pot_roast": "Rinderbraten",
+          "tafelspitz": "Tafelspitz",
+          "brisket": "Rinderbrust",
+          "pulled_beef": "Pulled Beef",
           "veal_steak": "Kalbssteak",
-          "beef": "Rind",
-          "chicken": "Hähnchen",
-          "lamb": "Lamm",
-          "hamburger": "Hamburger",
-          "pork": "Schwein",
-          "fish": "Fisch",
-          "turkey": "Truthahn",
-          "steak": "Rindersteak",
-          "beef_brisket": "Rinderbrust",
-          "ground_meat": "Hackfleisch",
-          "poultry": "Geflügelfleisch",
-          "poultry_mince": "Geflügelhackfleisch",
-          "pork_shoulder": "Schweineschulter",
-          "ribs": "Rippen",
-          "bbq_ribs": "Rippchen",
-          "salmon": "Lachs",
-          "halibut": "Heilbutt",
-          "shrimp": "Garnele",
-          "lobster": "Hummer",
-          "shellfish": "Schalentiere",
-          "scallops": "Jakobsmuscheln",
-          "sausage": "Würstchen",
+          "veal_roast": "Kalbsbraten",
+          "veal_shank": "Kalbshaxe",
+          "pork_tenderloin": "Schweinefilet",
+          "pork_chop": "Schweinekotelett",
+          "pork_loin_roast": "Schweinerücken",
+          "pork_neck": "Schweinenacken",
+          "pork_roast": "Schweinebraten",
+          "crackling_roast": "Krustenbraten",
+          "pork_belly": "Schweinebauch",
+          "spareribs": "Spareribs",
+          "pulled_pork": "Pulled Pork",
+          "kassler": "Kassler",
           "fresh_ham": "Frischer Schinken",
-          "roast": "Braten",
-          "venison": "Wildbret",
-          "custom": "Eigene"
+          "precooked_ham": "Schinken, vorgegart",
+          "chicken_breast": "Hähnchenbrust",
+          "chicken_thigh": "Hähnchenkeule",
+          "chicken_whole": "Hähnchen, ganz",
+          "turkey_breast": "Putenbrust",
+          "turkey_leg": "Putenkeule",
+          "turkey_whole": "Pute, ganz",
+          "duck_breast": "Entenbrust",
+          "duck_legs": "Entenkeulen",
+          "duck_whole": "Ente, ganz",
+          "goose_breast": "Gänsebrust",
+          "goose_whole": "Gans, ganz",
+          "lamb_rack": "Lammkarree",
+          "lamb_leg": "Lammkeule",
+          "lamb_shoulder": "Lammschulter",
+          "venison": "Reh",
+          "red_deer_saddle": "Hirschrücken",
+          "red_deer_roast": "Hirschbraten",
+          "wild_boar_saddle": "Wildschweinrücken",
+          "wild_boar_roast": "Wildschweinbraten",
+          "fish": "Fisch",
+          "salmon": "Lachs",
+          "tuna": "Thunfisch",
+          "pike_perch": "Zander",
+          "pollock": "Seelachs",
+          "sea_bream": "Dorade",
+          "cod": "Kabeljau",
+          "trout": "Forelle",
+          "halibut": "Heilbutt",
+          "shrimp": "Garnelen",
+          "lobster": "Hummer",
+          "scallops": "Jakobsmuscheln",
+          "burger": "Burger",
+          "ground_meat": "Hackfleisch",
+          "meatloaf": "Hackbraten",
+          "ground_poultry": "Geflügelhack",
+          "sausage_raw": "Bratwurst",
+          "custom": "Eigene",
+          "ribs": "Rippen",
+          "shellfish": "Schalentiere"
         }
       },
       "cook_doneness": {
         "name": "Garstufe",
         "state": {
-          "blue_rare": "Fast roh",
-          "rare": "Blutig (rare)",
-          "medium_rare": "Rosa (medium rare)",
-          "medium": "Zart rosa (medium)",
-          "medium_well": "Fast durch (medium well)",
-          "well_done": "Durch"
+          "blue_rare": "blue rare",
+          "rare": "rare",
+          "medium_rare": "medium rare",
+          "medium": "medium",
+          "medium_well": "medium well",
+          "well_done": "well done"
         }
       }
     },
@@ -307,6 +339,12 @@
     },
     "pre_alarm_not_in_range": {
       "message": "Eine Vorwarnung gibt es nur mit einem Ziel allein, nicht mit einem Bereich oder einer Untergrenze (wie in der Inkbird-App)."
+    },
+    "food_retired": {
+      "message": "Speise {index} (Rindersteak) wird nicht mehr angeboten. Bitte {replacement} (Rind) nehmen: gleiche Temperaturen."
+    },
+    "food_and_index": {
+      "message": "Entweder Gargut oder Speisen-Index und Garstufen-Index (Liste der Inkbird-App) angeben, nicht beides."
     }
   },
   "selector": {
@@ -317,13 +355,74 @@
         "low": "Nur Untergrenze"
       }
     },
-    "pre_alarm": {
+    "cook_food": {
       "options": {
-        "off": "Aus",
-        "5": "5 °C",
-        "10": "10 °C",
-        "20": "20 °C",
-        "30": "30 °C"
+        "beef_steak": "Rindersteak (Rumpsteak, Entrecôte, Filet)",
+        "roast_beef": "Roastbeef",
+        "beef_pot_roast": "Rinderbraten",
+        "tafelspitz": "Tafelspitz",
+        "brisket": "Rinderbrust (Brisket)",
+        "pulled_beef": "Pulled Beef",
+        "veal_steak": "Kalbssteak / -medaillon",
+        "veal_roast": "Kalbsbraten",
+        "veal_shank": "Kalbshaxe",
+        "pork_tenderloin": "Schweinefilet",
+        "pork_chop": "Schweinekotelett",
+        "pork_loin_roast": "Schweinerücken (Lachsbraten)",
+        "pork_neck": "Schweinenacken",
+        "pork_roast": "Schweinebraten",
+        "crackling_roast": "Krustenbraten",
+        "pork_belly": "Schweinebauch",
+        "spareribs": "Spareribs",
+        "pulled_pork": "Pulled Pork (Schulter)",
+        "kassler": "Kassler",
+        "fresh_ham": "Frischer Schinken (roh)",
+        "precooked_ham": "Schinken, vorgegart (aufwärmen)",
+        "chicken_breast": "Hähnchenbrust",
+        "chicken_thigh": "Hähnchenkeule / Unterschenkel / Flügel",
+        "chicken_whole": "Hähnchen, ganz",
+        "turkey_breast": "Putenbrust",
+        "turkey_leg": "Putenkeule",
+        "turkey_whole": "Pute, ganz",
+        "duck_breast": "Entenbrust",
+        "duck_legs": "Entenkeulen",
+        "duck_whole": "Ente, ganz",
+        "goose_breast": "Gänsebrust",
+        "goose_whole": "Gans, ganz",
+        "lamb_rack": "Lammkarree / -filet / -kotelett",
+        "lamb_leg": "Lammkeule",
+        "lamb_shoulder": "Lammschulter",
+        "venison": "Reh (Rücken, Keule)",
+        "red_deer_saddle": "Hirschrücken",
+        "red_deer_roast": "Hirschbraten",
+        "wild_boar_saddle": "Wildschweinrücken",
+        "wild_boar_roast": "Wildschweinbraten / -keule",
+        "fish": "Fisch (allgemein)",
+        "salmon": "Lachs",
+        "tuna": "Thunfisch",
+        "pike_perch": "Zander",
+        "pollock": "Seelachs",
+        "sea_bream": "Dorade",
+        "cod": "Kabeljau",
+        "trout": "Forelle",
+        "halibut": "Heilbutt",
+        "shrimp": "Garnelen",
+        "lobster": "Hummer",
+        "scallops": "Jakobsmuscheln",
+        "burger": "Burger",
+        "ground_meat": "Hackfleisch",
+        "meatloaf": "Hackbraten",
+        "ground_poultry": "Geflügelhack",
+        "sausage_raw": "Bratwurst (roh)",
+        "custom": "Eigene"
+      }
+    },
+    "cook_doneness_level": {
+      "options": {
+        "rare": "rare",
+        "medium_rare": "medium rare",
+        "medium": "medium",
+        "well_done": "well done"
       }
     }
   },
@@ -346,15 +445,23 @@
         },
         "pre_alarm": {
           "name": "Vorwarnung",
-          "description": "Alarm so viele °C vor dem Ziel. Standard: aus."
+          "description": "Alarm so viele °C vor dem Ziel: ganze Zahl von 1 bis 140, 0 = aus. Standard: aus; bei einem Gargut der Liste der Nachzieh-Abstand des Garguts. Die alten Werte off, 5, 10, 20 und 30 gehen weiter. Nur im Modus Ziel."
+        },
+        "food": {
+          "name": "Gargut",
+          "description": "Gargut der Liste der Integration (zum Beispiel beef_steak). Das Thermometer bekommt „Eigene“ mit der Zieltemperatur; das Gargut bleibt in dieser Integration. Ohne Ziel gilt die Temperatur der Garstufe (bzw. des Garguts), ohne Vorwarnung der Nachzieh-Abstand des Garguts (3, 6 oder 7 °C; Eigene: aus). Nicht zusammen mit Speisen-Index oder Garstufen-Index."
+        },
+        "doneness_level": {
+          "name": "Gargrad",
+          "description": "Gargrad eines Garguts mit mehreren Stufen: rare, medium rare, medium oder well done. Standard: die Standardstufe des Garguts. Nur mit Gargut."
         },
         "food_index": {
           "name": "Speise",
-          "description": "Speisen-Index der Inkbird-App (0 Kalbssteak, 1 Rind, 2 Hähnchen, … 25 Wildbret, 26 Eigene, … 30 Rinderrippe). Für 0–25 ohne Ziel gilt die Temperatur der App für die Garstufe, exakt in °F gesendet. Standard: 26 (Eigene)."
+          "description": "Speisen-Index der Inkbird-App (0 Kalbssteak, 1 Rind, 2 Hähnchen, … 25 Wildbret, 26 Eigene, … 30 Rinderrippe). Für 0–25 ohne Ziel gilt die Temperatur der App für die Garstufe, exakt in °F gesendet. Standard: 26 (Eigene). Für die Liste der Integration „Gargut“ nehmen."
         },
         "doneness": {
           "name": "Garstufe",
-          "description": "Garstufen-Index der Inkbird-App: 0 Fast roh, 1 Blutig, 2 Rosa, 3 Zart rosa, 4 Fast durch, 5 Durch. Standard: Voreinstellung der Speise (5), 0 bei Eigene."
+          "description": "Garstufen-Index der Inkbird-App: 0 blue rare, 1 rare, 2 medium rare, 3 medium, 4 medium well, 5 well done. Standard: Voreinstellung der Speise (5), 0 bei Eigene."
         },
         "oven_temperature": {
           "name": "Garraumtemperatur",
@@ -380,7 +487,7 @@
         },
         "pre_alarm": {
           "name": "Vorwarnung",
-          "description": "Alarm so viele °C vor dem Ziel. Standard: die laufende."
+          "description": "Alarm so viele °C vor dem Ziel: ganze Zahl von 1 bis 140, 0 = aus. Standard: der laufende. Die alten Werte off, 5, 10, 20 und 30 gehen weiter. Nur im Modus Ziel."
         }
       }
     },

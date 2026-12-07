@@ -1,4 +1,4 @@
-"""Selects for the Inkbird INT-11I-B: alarm mode, pre-alarm, unit, display."""
+"""Selects for the Inkbird INT-11I-B: alarm mode, unit, display."""
 
 from __future__ import annotations
 
@@ -17,14 +17,10 @@ from .coordinator import (
     InkbirdData,
 )
 from .entity import InkbirdEntity
-from .protocol import DISPLAY_OFF_SECONDS, PRE_ALARM_F
+from .protocol import DISPLAY_OFF_SECONDS
 
 PARALLEL_UPDATES = 1
 
-# Pre-alarm option (deg C) -> deg F delta on the wire.
-PRE_ALARM_OPTIONS: dict[str, int] = {
-    "off" if c == 0 else str(c): f for c, f in PRE_ALARM_F.items()
-}
 UNIT_OPTIONS: dict[str, bool] = {"celsius": False, "fahrenheit": True}
 
 
@@ -49,13 +45,6 @@ SELECTS: tuple[InkbirdSelectEntityDescription, ...] = (
         options=list(ALARM_MODES),
         current_fn=lambda d: _key_for(ALARM_MODES, d.target_mode),
         select_fn=lambda c, o: c.async_set_alarm_mode(o),
-    ),
-    InkbirdSelectEntityDescription(
-        key="pre_alarm",
-        translation_key="pre_alarm",
-        options=list(PRE_ALARM_OPTIONS),
-        current_fn=lambda d: _key_for(PRE_ALARM_OPTIONS, d.pre_alarm_f),
-        select_fn=lambda c, o: c.async_set_pre_alarm(PRE_ALARM_OPTIONS[o]),
     ),
     InkbirdSelectEntityDescription(
         key="display_unit",

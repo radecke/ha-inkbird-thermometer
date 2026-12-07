@@ -97,6 +97,9 @@
       "low_temperature": {
         "name": "Lower limit"
       },
+      "pre_alarm": {
+        "name": "Pre-alarm"
+      },
       "timer_duration": {
         "name": "Timer duration"
       },
@@ -115,16 +118,6 @@
           "target": "Target",
           "range": "Range",
           "low": "Lower limit only"
-        }
-      },
-      "pre_alarm": {
-        "name": "Pre-alarm",
-        "state": {
-          "off": "Off",
-          "5": "5 °C",
-          "10": "10 °C",
-          "20": "20 °C",
-          "30": "30 °C"
         }
       },
       "display_unit": {
@@ -192,6 +185,12 @@
           "asymptote": {
             "name": "Asymptote"
           },
+          "raw_finish": {
+            "name": "Raw finish"
+          },
+          "finish_at_least": {
+            "name": "Not before"
+          },
           "reason": {
             "name": "Reason",
             "state": {
@@ -207,44 +206,77 @@
       "cook_food": {
         "name": "Food",
         "state": {
-          "veal_steak": "Veal steaks",
-          "beef": "Beef",
-          "chicken": "Chicken",
-          "lamb": "Lamb",
-          "hamburger": "Hamburger",
-          "pork": "Pork",
+          "beef_steak": "Beef steak",
+          "roast_beef": "Roast beef",
+          "beef_pot_roast": "Beef pot roast",
+          "tafelspitz": "Boiled beef",
+          "brisket": "Beef brisket",
+          "pulled_beef": "Pulled beef",
+          "veal_steak": "Veal steak",
+          "veal_roast": "Veal roast",
+          "veal_shank": "Veal shank",
+          "pork_tenderloin": "Pork tenderloin",
+          "pork_chop": "Pork chop",
+          "pork_loin_roast": "Pork loin roast",
+          "pork_neck": "Pork neck",
+          "pork_roast": "Pork roast",
+          "crackling_roast": "Crackling pork roast",
+          "pork_belly": "Pork belly",
+          "spareribs": "Pork spareribs",
+          "pulled_pork": "Pulled pork",
+          "kassler": "Cured smoked pork loin",
+          "fresh_ham": "Fresh ham",
+          "precooked_ham": "Precooked ham",
+          "chicken_breast": "Chicken breast",
+          "chicken_thigh": "Chicken thigh",
+          "chicken_whole": "Whole chicken",
+          "turkey_breast": "Turkey breast",
+          "turkey_leg": "Turkey leg",
+          "turkey_whole": "Whole turkey",
+          "duck_breast": "Duck breast",
+          "duck_legs": "Duck legs",
+          "duck_whole": "Whole duck",
+          "goose_breast": "Goose breast",
+          "goose_whole": "Whole goose",
+          "lamb_rack": "Lamb rack",
+          "lamb_leg": "Leg of lamb",
+          "lamb_shoulder": "Lamb shoulder",
+          "venison": "Roe deer",
+          "red_deer_saddle": "Red deer saddle",
+          "red_deer_roast": "Red deer roast",
+          "wild_boar_saddle": "Wild boar saddle",
+          "wild_boar_roast": "Wild boar roast",
           "fish": "Fish",
-          "turkey": "Turkey",
-          "steak": "Steaks",
-          "beef_brisket": "Beef brisket",
-          "ground_meat": "Ground meat",
-          "poultry": "Poultry meat",
-          "poultry_mince": "Poultry mince",
-          "pork_shoulder": "Pork shoulder",
-          "ribs": "Ribs",
-          "bbq_ribs": "BBQ ribs",
           "salmon": "Salmon",
+          "tuna": "Tuna",
+          "pike_perch": "Pike-perch",
+          "pollock": "Pollock",
+          "sea_bream": "Sea bream",
+          "cod": "Cod",
+          "trout": "Trout",
           "halibut": "Halibut",
           "shrimp": "Shrimp",
           "lobster": "Lobster",
-          "shellfish": "Shellfish",
           "scallops": "Scallops",
-          "sausage": "Sausage",
-          "fresh_ham": "Fresh hams",
-          "roast": "Roasts",
-          "venison": "Venison chops",
-          "custom": "Custom"
+          "burger": "Burger",
+          "ground_meat": "Ground meat",
+          "meatloaf": "Meatloaf",
+          "ground_poultry": "Ground poultry",
+          "sausage_raw": "Raw sausage",
+          "custom": "Custom",
+          "ribs": "Ribs",
+          "shellfish": "Shellfish"
         }
       },
       "cook_doneness": {
         "name": "Doneness",
         "state": {
-          "blue_rare": "Blue rare",
-          "rare": "Rare",
-          "medium_rare": "Medium rare",
-          "medium": "Medium",
-          "medium_well": "Medium well",
-          "well_done": "Well done"
+          "blue_rare": "blue rare",
+          "rare": "rare",
+          "medium_rare": "medium rare",
+          "medium": "medium",
+          "medium_well": "medium well",
+          "well_done": "well done"
         }
       }
     },
@@ -307,6 +339,12 @@
     },
     "pre_alarm_not_in_range": {
       "message": "A pre-alarm is only possible with a target alone, not with a range or a lower limit (as in the Inkbird app)."
+    },
+    "food_retired": {
+      "message": "Food {index} (steaks) is not offered any more. Use {replacement} (beef): it has the same temperatures."
+    },
+    "food_and_index": {
+      "message": "Give either food, or food_index and doneness (the Inkbird app's list), not both."
     }
   },
   "selector": {
@@ -317,13 +355,74 @@
         "low": "Lower limit only"
       }
     },
-    "pre_alarm": {
+    "cook_food": {
       "options": {
-        "off": "Off",
-        "5": "5 °C",
-        "10": "10 °C",
-        "20": "20 °C",
-        "30": "30 °C"
+        "beef_steak": "Beef steak",
+        "roast_beef": "Roast beef",
+        "beef_pot_roast": "Beef pot roast",
+        "tafelspitz": "Boiled beef (tafelspitz)",
+        "brisket": "Beef brisket",
+        "pulled_beef": "Pulled beef",
+        "veal_steak": "Veal steak, medallion",
+        "veal_roast": "Veal roast",
+        "veal_shank": "Veal shank",
+        "pork_tenderloin": "Pork tenderloin",
+        "pork_chop": "Pork chop",
+        "pork_loin_roast": "Pork loin roast",
+        "pork_neck": "Pork neck",
+        "pork_roast": "Pork roast",
+        "crackling_roast": "Crackling pork roast",
+        "pork_belly": "Pork belly",
+        "spareribs": "Pork spareribs",
+        "pulled_pork": "Pulled pork",
+        "kassler": "Cured smoked pork loin",
+        "fresh_ham": "Fresh ham",
+        "precooked_ham": "Precooked ham (reheat)",
+        "chicken_breast": "Chicken breast",
+        "chicken_thigh": "Chicken thigh, drumstick, wing",
+        "chicken_whole": "Whole chicken",
+        "turkey_breast": "Turkey breast",
+        "turkey_leg": "Turkey leg",
+        "turkey_whole": "Whole turkey",
+        "duck_breast": "Duck breast",
+        "duck_legs": "Duck legs",
+        "duck_whole": "Whole duck",
+        "goose_breast": "Goose breast",
+        "goose_whole": "Whole goose",
+        "lamb_rack": "Lamb rack, loin, chops",
+        "lamb_leg": "Leg of lamb",
+        "lamb_shoulder": "Lamb shoulder",
+        "venison": "Roe deer (saddle, leg)",
+        "red_deer_saddle": "Red deer saddle",
+        "red_deer_roast": "Red deer roast",
+        "wild_boar_saddle": "Wild boar saddle",
+        "wild_boar_roast": "Wild boar roast, leg",
+        "fish": "Fish (general)",
+        "salmon": "Salmon",
+        "tuna": "Tuna",
+        "pike_perch": "Pike-perch",
+        "pollock": "Pollock",
+        "sea_bream": "Sea bream",
+        "cod": "Cod",
+        "trout": "Trout",
+        "halibut": "Halibut",
+        "shrimp": "Shrimp",
+        "lobster": "Lobster",
+        "scallops": "Scallops",
+        "burger": "Burger",
+        "ground_meat": "Ground meat",
+        "meatloaf": "Meatloaf",
+        "ground_poultry": "Ground poultry",
+        "sausage_raw": "Raw sausage",
+        "custom": "Custom"
+      }
+    },
+    "cook_doneness_level": {
+      "options": {
+        "rare": "rare",
+        "medium_rare": "medium rare",
+        "medium": "medium",
+        "well_done": "well done"
       }
     }
   },
@@ -346,11 +445,19 @@
         },
         "pre_alarm": {
           "name": "Pre-alarm",
-          "description": "Alarm this many °C before the target. Default: off."
+          "description": "Alarm this many °C before the target: a whole number from 1 to 140, 0 = off. Default: off; with a food of the list, the food's carry-over distance. The old values off, 5, 10, 20 and 30 still work. Only in target mode."
+        },
+        "food": {
+          "name": "Food",
+          "description": "Food of the integration's list (for example beef_steak). The thermometer gets the custom food with the target; the food stays in this integration. Without a target, the temperature of the doneness level (or of the food) is used; without a pre-alarm, the food's carry-over distance (3, 6 or 7 °C; custom: off). Not together with food index or doneness."
+        },
+        "doneness_level": {
+          "name": "Doneness level",
+          "description": "Doneness level of a food that has levels: rare, medium rare, medium or well done. Default: the food's default level. Only with a food."
         },
         "food_index": {
           "name": "Food",
-          "description": "Food index of the Inkbird app (0 veal steaks, 1 beef, 2 chicken, … 25 venison chops, 26 custom, … 30 beef ribs). For 0–25 without a target the app's temperature for the doneness is used, sent in exact °F. Default: 26 (custom)."
+          "description": "Food index of the Inkbird app (0 veal steaks, 1 beef, 2 chicken, … 25 venison chops, 26 custom, … 30 beef ribs). For 0–25 without a target the app's temperature for the doneness is used, sent in exact °F. Default: 26 (custom). Use food for the integration's list."
         },
         "doneness": {
           "name": "Doneness",
@@ -380,7 +487,7 @@
         },
         "pre_alarm": {
           "name": "Pre-alarm",
-          "description": "Alarm this many °C before the target. Default: the running one."
+          "description": "Alarm this many °C before the target: a whole number from 1 to 140, 0 = off. Default: the running one. The old values off, 5, 10, 20 and 30 still work. Only in target mode."
         }
       }
     },

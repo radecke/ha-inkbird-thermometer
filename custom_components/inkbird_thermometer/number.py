@@ -1,6 +1,6 @@
 """Numbers for the Inkbird INT-11I-B.
 
-Target, lower limit, calibration (device values), timer duration and oven
+Target, lower limit, pre-alarm, calibration (device values), timer duration and oven
 temperature (kept in Home Assistant).
 """
 
@@ -35,7 +35,12 @@ from .const import (
 )
 from .coordinator import InkbirdConfigEntry, InkbirdCoordinator, InkbirdData
 from .entity import InkbirdEntity
-from .protocol import CALIBRATION_C_FACTOR
+from .protocol import (
+    CALIBRATION_C_FACTOR,
+    PRE_ALARM_MAX_C,
+    pre_alarm_c_to_f,
+    pre_alarm_f_to_c,
+)
 
 # One command at a time over the single BLE link.
 PARALLEL_UPDATES = 1
@@ -80,6 +85,24 @@ NUMBERS: tuple[InkbirdNumberEntityDescription, ...] = (
         mode=NumberMode.BOX,
         value_fn=lambda d: d.low,
         set_fn=lambda c, v: c.async_set_low(v),
+    ),
+    InkbirdNumberEntityDescription(
+        key="pre_alarm",
+        translation_key="pre_alarm",
+        # A distance before the target, not an absolute temperature: the
+        # device class temperature_delta converts it without an offset (the
+        # unit option deg F shows 5 deg C as 9 deg F), unlike temperature. The
+        # unit system alone does not convert it.
+        device_class=NumberDeviceClass.TEMPERATURE_DELTA,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        # 0 = off. The device holds whole deg F; a distance that is not a
+        # whole deg C is shown rounded.
+        native_min_value=0,
+        native_max_value=PRE_ALARM_MAX_C,
+        native_step=1,
+        mode=NumberMode.BOX,
+        value_fn=lambda d: pre_alarm_f_to_c(d.pre_alarm_f),
+        set_fn=lambda c, v: c.async_set_pre_alarm(pre_alarm_c_to_f(round(v))),
     ),
     InkbirdNumberEntityDescription(
         key="calibration",

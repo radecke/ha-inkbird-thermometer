@@ -61,9 +61,30 @@ FOOD_INDEX_MAX = 30  # INT11iTools.foodName has 31 entries
 # Doneness index (app UI 0-5) -> wire byte; INT14Tools.commendDegree.
 DONENESS_BYTES = (0x00, 0x01, 0x03, 0x05, 0x07, 0x0A)
 
-# Pre-alarm in deg C (app UI) -> deg F delta on the wire;
-# INT11iDefaultPresetActivity (advanceTemp 9/18/36/54).
-PRE_ALARM_F = {0: 0, 5: 9, 10: 18, 20: 36, 30: 54}
+# Pre-alarm: one byte, the distance before the target in whole deg F. The
+# Inkbird app offers 0/5/10/20/30 deg C as 0/9/18/36/54 deg F
+# (INT11iDefaultPresetActivity advanceTemp); the integration takes any whole
+# deg C from 0 to PRE_ALARM_MAX_C (the device's answer to a free value is
+# tested on the device, not here).
+PRE_ALARM_MAX_C = 140
+PRE_ALARM_MAX_F = 0xFF
+# The values of the app (deg C), still accepted by the services.
+PRE_ALARM_LEGACY_C = (0, 5, 10, 20, 30)
+
+
+def pre_alarm_c_to_f(celsius: int) -> int:
+    """Whole deg C distance -> whole deg F distance (half up, at most 255)."""
+    return min((celsius * 18 + 5) // 10, PRE_ALARM_MAX_F)
+
+
+def pre_alarm_f_to_c(fahrenheit: int | None) -> int | None:
+    """Whole deg F distance -> whole deg C (half up, at most PRE_ALARM_MAX_C);
+    None if unknown or not a wire value."""
+    if fahrenheit is None or not 0 <= fahrenheit <= PRE_ALARM_MAX_F:
+        return None
+    # 253-255 deg F would be 141-142 deg C: shown as the limit.
+    return min((fahrenheit * 10 + 9) // 18, PRE_ALARM_MAX_C)
+
 
 # Calibration limit in deg F x 100 (INT11iBaseSetPresenter: |value| <= 1260).
 CALIBRATION_MAX_F100 = 1260

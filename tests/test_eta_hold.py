@@ -49,7 +49,6 @@ from custom_components.inkbird_thermometer.session import (
     ETA_MAX_REMAINING,
     ETA_MIN_RISE,
     ETA_MIN_SPAN,
-    NEWTON_INFLECTION_MINUTES,
     STALL_CONFIRM,
     STALL_NEWTON_EXIT_FRACTION,
     CookSession,
@@ -227,7 +226,7 @@ def test_never_estimating_after_the_rise(food, goal, oven, tau, start) -> None:
 
 def test_never_estimating_through_a_stall() -> None:
     """Brisket with a 3 h stall: estimate, (held while confirming) stall,
-    estimate, done; the event fires once, after 20 confirmed minutes."""
+    estimate, done; the event fires once, after 10 confirmed minutes."""
     core = _with_stall(_newton(110.0, 4.0, 400), 66.0, 3 * 3600)
     session = _brisket(target=93.0, start_temperature=None)
     run = _simulate(session, core, _first(core, 93.0) / 3600 + 0.2)
@@ -448,7 +447,7 @@ def test_end_phase_rate_and_cap() -> None:
     slow = _ramp(0.005, 300, start=70.0)
     remaining = (120 - 70) / (0.005 / 60) * math.log(50 / 30)
     assert remaining > ETA_MAX_REMAINING
-    assert eta_state(oven, slow, newton=True, risen=True)[0] == "estimating"
+    assert eta_state(oven, slow, risen=True)[0] == "estimating"
     del t0
 
 
@@ -492,7 +491,7 @@ async def test_readings_kept_on_disconnect(
 def test_short_plateau_is_no_stall() -> None:
     """F: a plateau shorter than the confirmation never shows as stall, sets
     no stall_seen and fires nothing; meanwhile the estimate is held."""
-    core = _with_stall(_newton(110.0, 4.0, 400), 66.0, 12 * 60, floor=0.02)
+    core = _with_stall(_newton(110.0, 4.0, 400), 66.0, 7 * 60, floor=0.02)
     session = _brisket(target=93.0, start_temperature=None)
     run = _simulate(session, core, 9)
     assert "stall" not in run.after_rise()
@@ -639,7 +638,7 @@ async def test_readme_stall_template_translates_the_food(
     """L: the README's notification example shows the food's name."""
     await _start(hass, entry, freezer, target=93, food_index=BRISKET)
     await hass.async_block_till_done()
-    assert _state(hass, "sensor.int_11i_b_food") == "beef_brisket"
+    assert _state(hass, "sensor.int_11i_b_food") == "brisket"
     rendered = Template(
         "{{ state_translated('sensor.int_11i_b_food') }}", hass
     ).async_render()
@@ -684,6 +683,5 @@ def test_round4_constants() -> None:
     assert ETA_HOLD == 1800
     assert ETA_MAX_REMAINING == 24 * 3600
     assert ETA_DROP_SETTLE == 420
-    assert STALL_CONFIRM == 20
+    assert STALL_CONFIRM == 10
     assert STALL_NEWTON_EXIT_FRACTION == 0.7
-    assert NEWTON_INFLECTION_MINUTES == 3

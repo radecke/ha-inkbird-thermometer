@@ -21,6 +21,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
@@ -46,13 +47,27 @@ from .const import (
     OVEN_MAX_C,
     OVEN_MIN_C,
     PROBE,
+    RECENT_MAX,
+    RECENT_STORAGE_VERSION,
     RESPONSE_TIMEOUT,
     SESSION_STORAGE_VERSION,
     TIMER_DEFAULT_MINUTES,
     history_storage_key,
+    recent_signal,
+    recent_storage_key,
     session_storage_key,
 )
-from .presets import doneness_index_from_byte, food_index_from_byte
+from .presets import (
+    DONENESS_KEYS,
+    FOOD_CUSTOM_KEY,
+    FOOD_INDEX_CUSTOM,
+    doneness_index_from_byte,
+    food_index_from_byte,
+    food_key_from_index,
+    has_doneness_choice,
+    migrate_doneness,
+    migrate_food_key,
+)
 from .protocol import (
     AUTH_REQUEST,
     BIT_OVER_TEMP,
@@ -83,7 +98,7 @@ from .protocol import (
     MODE_NONE,
     MODE_RANGE,
     NAME_MAX_BYTES,
-    PRE_ALARM_F,
+    PRE_ALARM_MAX_C,
     QUERY_CALIBRATION,
     QUERY_DISPLAY_OFF,
     QUERY_NAME,
@@ -129,6 +144,8 @@ from .protocol import (
     parse_time_sync_ack,
     parse_timer,
     parse_unit,
+    pre_alarm_c_to_f,
+    pre_alarm_f_to_c,
     split_frames,
     split_frames_partial,
     status_bit,
@@ -239,6 +256,11 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
         self._command_lock = asyncio.Lock()
         self._connecting = False
         self._unloading = False
+        # True from a lost connection until the next one is up: logs the
+        # unavailable/available pair once (not once per failed attempt).
+        self._unavailable_logged = False
+        # True while a link that finished subscribing is up (not just opened).
+        self._link_up = False
         self.authenticated = False
         self._initialized = False
         # Pending answers from the device (ff02), by answer command byte.
@@ -266,13 +288,16 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
         self._store: Store[dict[str, Any]] = Store(
             hass, SESSION_STORAGE_VERSION, session_storage_key(entry.entry_id)
         )
-        # Readings, curve, stall, Newton latch and held ETA of the session.
+        # Readings, curve, stall and held ETA of the session.
         self.tracker = CookTracker()
         # Set by start_cook directly before its write (command lock held,
         # initialized): the ack of that write starts a new session.
         self._new_session_requested = False
         # Oven temperature given to start_cook, for the session it starts.
         self._pending_oven_temperature: float | None = None
+        # Food and doneness key of the integration's list given to start_cook
+        # (the device only gets custom), for the session it starts.
+        self._pending_food: tuple[str, str | None] | None = None
         # Ack expected for a target write of ours (start_cook included) that
         # failed after the write (no answer in time): a late ack is ours and
         # only updates the running session.
@@ -290,6 +315,11 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
         self.custom_settings: dict[str, Any] | None = None
         self._history_store: Store[dict[str, Any]] = Store(
             hass, HISTORY_STORAGE_VERSION, history_storage_key(entry.entry_id)
+        )
+        # The last RECENT_MAX distinct start_cook calls, newest first.
+        self.recent: list[dict[str, Any]] = []
+        self._recent_store: Store[dict[str, Any]] = Store(
+            hass, RECENT_STORAGE_VERSION, recent_storage_key(entry.entry_id)
         )
 
     @property
@@ -435,6 +465,11 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
                 self.async_update_listeners()
                 return False
             _LOGGER.debug("%s: connected", self.address)
+            if self._client is client:
+                self._link_up = True
+                if self._unavailable_logged:
+                    self._unavailable_logged = False
+                    _LOGGER.info("%s: thermometer is available again", self.address)
             self.async_update_listeners()
 
         await self._async_read_char(client, CHAR_BATTERY)
@@ -515,9 +550,18 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
     def _async_handle_disconnect(self, client: BleakClientWithServiceCache) -> None:
         if self._client is not client and self._client is not None:
             return  # stale callback from an older connection
+        was_up = self._link_up
+        self._link_up = False
         self._client = None
         if self._unloading:
             return
+        if was_up and not self._unavailable_logged:
+            self._unavailable_logged = True
+            _LOGGER.info(
+                "%s: thermometer is unavailable (connection lost); "
+                "reconnecting on the next advertisement",
+                self.address,
+            )
         _LOGGER.debug("%s: disconnected", self.address)
         self.authenticated = False
         self._initialized = False
@@ -889,11 +933,14 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
         food: int,
         new_session: bool = False,
         oven_temperature: float | None = None,
+        food_key: str | None = None,
+        doneness_key: str | None = None,
     ) -> None:
         """Validate and send a target; the state follows the 0x02 answer.
 
         ``new_session``: the ack of this write starts a new session with
-        ``oven_temperature``. Armed only directly before the write, so an
+        ``oven_temperature`` and the food of the integration's list
+        (``food_key``, ``doneness_key``; None: the device's food). Armed only directly before the write, so an
         ack of the initialization (0x02 query) cannot start it; if the
         command fails after the write, a late ack only updates the running
         session (values, no new cook). Every ack of this write is ``own``:
@@ -902,7 +949,11 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
         cook = _Cook(mode, high_f100, low_f100, pre_alarm_f, doneness, food)
         _cook_frame(cook)  # validation errors before connecting
         await self._async_cook_resolved(
-            lambda: cook, new_session=new_session, oven_temperature=oven_temperature
+            lambda: cook,
+            new_session=new_session,
+            oven_temperature=oven_temperature,
+            food_key=food_key,
+            doneness_key=doneness_key,
         )
 
     async def _async_cook_resolved(
@@ -911,6 +962,8 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
         *,
         new_session: bool = False,
         oven_temperature: float | None = None,
+        food_key: str | None = None,
+        doneness_key: str | None = None,
     ) -> None:
         """_async_cook with the values from ``resolve``, called with the
         command lock held (after a queued command, on the state it left)."""
@@ -930,6 +983,9 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
             if new_session:
                 self._new_session_requested = True
                 self._pending_oven_temperature = oven_temperature
+                self._pending_food = (
+                    None if food_key is None else (food_key, doneness_key)
+                )
 
         try:
             await self._async_command(_writes, CMD_TARGET_ACK, before_write=_arm)
@@ -946,6 +1002,7 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
             self._own_write = False
             self._new_session_requested = False
             self._pending_oven_temperature = None
+            self._pending_food = None
 
     def _current_extras(self) -> dict[str, int]:
         """Pre-alarm, doneness and food of the running cook (defaults if none)."""
@@ -979,12 +1036,16 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
         food: int = FOOD_CUSTOM,
         high_f100: int | None = None,
         oven_temperature: float | None = None,
+        food_key: str | None = None,
+        doneness_key: str | None = None,
     ) -> None:
         """Start a new cook (service ``start_cook``).
 
         ``high_f100`` (deg F x 100) wins over ``high`` (deg C): presets are
         sent with the app's exact deg F value. The acked target starts a
-        new session, even while one runs.
+        new session, even while one runs. ``food_key``/``doneness_key``: a
+        food of the integration's list, sent as custom (``food`` is the custom
+        byte then); the session and the recent starts keep the key.
         """
         if mode != MODE_HIGH and pre_alarm_f:
             raise _validation_error("pre_alarm_not_in_range")
@@ -999,17 +1060,38 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
             food=food,
             new_session=True,
             oven_temperature=oven_temperature,
+            food_key=food_key if food_key != FOOD_CUSTOM_KEY else None,
+            doneness_key=doneness_key if food_key != FOOD_CUSTOM_KEY else None,
         )
-        if food == FOOD_CUSTOM:
-            # As the device took them (whole deg F), like update_cook.
-            session = self.session
-            target = high if mode & MODE_HIGH else None
-            lower = low if mode & MODE_LOW else None
-            if session is not None:
-                target, lower = session.target, session.low
-            self._remember_custom(
-                mode, target, lower, _pre_alarm_c(pre_alarm_f), oven_temperature
+        # As the device took them (whole deg F), like update_cook.
+        session = self.session
+        target = high if mode & MODE_HIGH else None
+        lower = low if mode & MODE_LOW else None
+        if session is not None:
+            target, lower = session.target, session.low
+        pre_alarm = _pre_alarm_c(pre_alarm_f)
+        if food == FOOD_CUSTOM and food_key in (None, FOOD_CUSTOM_KEY):
+            self._remember_custom(mode, target, lower, pre_alarm, oven_temperature)
+        if food_key is None:
+            # The app's food (old food_index): its successor in the list.
+            food_key = food_key_from_index(food_index_from_byte(food))
+            doneness_index = doneness_index_from_byte(doneness)
+            doneness_key = (
+                DONENESS_KEYS[doneness_index]
+                if doneness_index is not None
+                and (index := food_index_from_byte(food)) is not None
+                and has_doneness_choice(index)
+                else None
             )
+        self._remember_recent(
+            food_key,
+            migrate_doneness(food_key, doneness_key),
+            mode,
+            target,
+            lower,
+            pre_alarm,
+            oven_temperature,
+        )
 
     async def async_update_cook(
         self,
@@ -1103,7 +1185,7 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
         elif pre_alarm_f is None:
             pre_alarm_f = data.pre_alarm_f
         if pre_alarm_f is None:
-            pre_alarm_f = PRE_ALARM_F.get(session.pre_alarm or 0, 0)
+            pre_alarm_f = pre_alarm_c_to_f(session.pre_alarm or 0)
         if data.target_mode and data.food is not None:
             food = data.food
             doneness = data.doneness if data.doneness is not None else DONENESS_NONE
@@ -1205,6 +1287,9 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
             self.cook_history = [c for c in history["cooks"] if isinstance(c, dict)]
         if history and isinstance(history.get("custom"), dict):
             self.custom_settings = _custom_from_data(history["custom"])
+        stored_recent = await self._recent_store.async_load()
+        if stored_recent and isinstance(stored_recent.get("recent"), list):
+            self.recent = _recent_from_data(stored_recent["recent"])
 
     @property
     def session_progress(self) -> float | None:
@@ -1236,11 +1321,6 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
     def stall_seen(self) -> bool:
         """A stall was confirmed in this cook."""
         return self.tracker.stall_seen
-
-    @property
-    def newton_latched(self) -> bool:
-        """The Newton model was chosen in this cook."""
-        return self.tracker.newton_latched
 
     @property
     def eta_stale(self) -> bool:
@@ -1329,7 +1409,7 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
                 session.with_(**result.changes),
                 save_now="reached_at" in result.changes,
             )
-        if result.point or result.newton_latched:
+        if result.point:
             self._store.async_delay_save(self._store_data, CURVE_SAVE_DELAY)
         if result.stall_event:
             _LOGGER.debug("%s: stall", self.address)
@@ -1370,6 +1450,13 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
             "low": ack.low_celsius,
             "food_index": food_index_from_byte(ack.food),
             "doneness_index": doneness_index_from_byte(ack.doneness),
+            # A food of the app (not custom) replaces the pick of the list;
+            # custom keeps it (the integration sends its foods as custom).
+            **(
+                {}
+                if food_index_from_byte(ack.food) in (None, FOOD_INDEX_CUSTOM)
+                else {"food_key": None, "doneness_key": None}
+            ),
             # Not known yet (0x24 not answered since the reconnect): the
             # session keeps its stored value; the 0x24 answer sets it.
             "pre_alarm": _pre_alarm_c(self.data.pre_alarm_f)
@@ -1392,6 +1479,13 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
                 self._pending_oven_temperature,
                 None,
             )
+            pending, self._pending_food = self._pending_food, None
+            if pending is not None:
+                values = {
+                    **values,
+                    "food_key": pending[0],
+                    "doneness_key": pending[1],
+                }
             self._set_session(
                 CookSession(
                     started=dt_util.utcnow(),
@@ -1435,11 +1529,9 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
                 or session.oven_temperature != old.oven_temperature
             )
         ):
-            # The held estimate was for the old goal or oven temperature; the
-            # curve model's guards depend on the goal: at once, not a
-            # minute later.
-            self.tracker.held = None
-            self.tracker.refit(session)
+            # The held estimate and the median were for the old goal or oven
+            # temperature (CookTracker.goal_changed).
+            self.tracker.goal_changed(session)
         self.session = session
         if save_now:
             self.config_entry.async_create_task(
@@ -1488,6 +1580,54 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
         return {"cooks": self.cook_history, "custom": self.custom_settings}
 
     @callback
+    def _remember_recent(
+        self,
+        food_key: str | None,
+        doneness_key: str | None,
+        mode: int,
+        target: float | None,
+        low: float | None,
+        pre_alarm: int | None,
+        oven_temperature: float | None,
+    ) -> None:
+        """Put a start_cook call at the front of the recent starts.
+
+        Same settings as an earlier start move to the front (new time, no
+        duplicate); the list keeps RECENT_MAX entries. Foods outside the
+        list are not kept.
+        """
+        if food_key is None:
+            return
+        custom = food_key == FOOD_CUSTOM_KEY
+        item: dict[str, Any] = {
+            "food": food_key,
+            "doneness": None if custom else doneness_key,
+            "custom": {
+                "mode": _CUSTOM_MODES.get(mode, "target"),
+                "target": None if target is None else round(target, 1),
+                "low": None if low is None else round(low, 1),
+                "pre_alarm": pre_alarm if mode == MODE_HIGH and pre_alarm else 0,
+            }
+            if custom
+            else None,
+            "oven_temperature": oven_temperature or None,
+        }
+        same = [i for i in self.recent if _recent_same(i, item)]
+        item["at"] = dt_util.utcnow().isoformat()
+        self.recent = [
+            item,
+            *(i for i in self.recent if i not in same),
+        ][:RECENT_MAX]
+        self.config_entry.async_create_task(
+            self.hass,
+            self._recent_store.async_save({"recent": self.recent}),
+            f"{DOMAIN} save recent starts",
+        )
+        async_dispatcher_send(
+            self.hass, recent_signal(self.config_entry.entry_id), list(self.recent)
+        )
+
+    @callback
     def _remember_custom(
         self,
         mode: int,
@@ -1533,8 +1673,6 @@ class InkbirdCoordinator(DataUpdateCoordinator[InkbirdData]):
                     "clear": "0 °C",
                 },
             )
-        if not celsius:
-            self.tracker.newton_latched = False
         self._set_session(self.session.with_(oven_temperature=celsius or None))
 
     # ------------------------------------------------------------ timer
@@ -1650,18 +1788,61 @@ def _custom_from_data(data: dict[str, Any]) -> dict[str, Any] | None:
         value = data.get(key)
         out[key] = float(value) if isinstance(value, (int, float)) else None
     pre = data.get("pre_alarm")
-    out["pre_alarm"] = pre if pre in PRE_ALARM_F and mode == "target" else 0
+    out["pre_alarm"] = (
+        pre
+        if isinstance(pre, int)
+        and not isinstance(pre, bool)
+        and 0 <= pre <= PRE_ALARM_MAX_C
+        and mode == "target"
+        else 0
+    )
     return out
 
 
+def _recent_same(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Same settings (everything but the time)."""
+    return {k: v for k, v in a.items() if k != "at"} == {
+        k: v for k, v in b.items() if k != "at"
+    }
+
+
+def _recent_from_data(data: list[Any]) -> list[dict[str, Any]]:
+    """Stored recent starts; unusable items are dropped, an item of the
+    Inkbird app's list becomes its successor (steak and beef -> beef steak,
+    a doneness the food lacks -> the nearest one), duplicates fall away."""
+    out: list[dict[str, Any]] = []
+    for raw in data:
+        if (
+            not isinstance(raw, dict)
+            or (food := migrate_food_key(raw.get("food"))) is None
+        ):
+            continue
+        custom = raw.get("custom")
+        if food == FOOD_CUSTOM_KEY:
+            custom = _custom_from_data(custom) if isinstance(custom, dict) else None
+            if custom is None:
+                continue
+            custom = {k: custom[k] for k in ("mode", "target", "low", "pre_alarm")}
+        else:
+            custom = None
+        oven = raw.get("oven_temperature")
+        item = {
+            "food": food,
+            "doneness": migrate_doneness(food, raw.get("doneness")),
+            "custom": custom,
+            "oven_temperature": float(oven)
+            if isinstance(oven, (int, float)) and not isinstance(oven, bool)
+            else None,
+            "at": raw["at"] if isinstance(raw.get("at"), str) else "",
+        }
+        if not any(_recent_same(item, other) for other in out):
+            out.append(item)
+    return out[:RECENT_MAX]
+
+
 def _pre_alarm_c(pre_alarm_f: int | None) -> int | None:
-    """Pre-alarm deg F delta -> the deg C option (0 = off), None if other."""
-    if pre_alarm_f is None:
-        return None
-    for celsius, fahrenheit in PRE_ALARM_F.items():
-        if fahrenheit == pre_alarm_f:
-            return celsius
-    return None
+    """Pre-alarm deg F delta -> whole deg C (0 = off), None if not known."""
+    return pre_alarm_f_to_c(pre_alarm_f)
 
 
 def _any_bit(status: int, bits: tuple[int, ...]) -> bool:

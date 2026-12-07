@@ -399,8 +399,15 @@ LOW_STOVE = Path(__file__).parent / "fixtures" / "water_2026-11-22_low_stove.csv
 LOW_STOVE_START = 1795374662.0
 
 
-def _replay(path: Path, start: float, target: float, temperature: float) -> list:
-    """(t, eta) after every reading of a recorded cook."""
+def _replay(
+    path: Path,
+    start: float,
+    target: float,
+    temperature: float,
+    raws: list | None = None,
+) -> list:
+    """(t, eta, model) after every reading of a recorded cook; ``raws``
+    collects the raw finish (before the median) of each row."""
     with path.open() as handle:
         readings = [(float(t), float(v)) for t, v in csv.reader(handle)]
     tracker = CookTracker()
@@ -417,6 +424,8 @@ def _replay(path: Path, start: float, target: float, temperature: float) -> list
         if result.changes:
             session = session.with_(**result.changes)
         rows.append((t, tracker.eta(session, t), tracker.model))
+        if raws is not None:
+            raws.append(tracker.raw_finish)
     return rows
 
 
@@ -507,8 +516,11 @@ def test_power_down_dip_is_no_pull_and_no_past_finish() -> None:
     47 s; see drops): every reading keeps a
     fresh estimate, no finish is ever at or before now, and within 5
     minutes of the peak (one ETA window, the slope then covers the slower
-    part) the time moves later."""
-    rows = _replay(POWER_DOWN, POWER_DOWN_START, 70.0, 20.04)
+    part) the raw time moves later; the shown time (median of 10 minutes,
+    0.6.0b3) has not followed yet within the 5.3 minutes of the recording
+    (the median needs about half its window): it stays near the old time."""
+    raws: list = []
+    rows = _replay(POWER_DOWN, POWER_DOWN_START, 70.0, 20.04, raws)
     peak = 1795379210.0  # 20:26:50 UTC
     for t, eta, _ in rows:
         if eta[0] == "estimate":
@@ -516,9 +528,10 @@ def test_power_down_dip_is_no_pull_and_no_past_finish() -> None:
     after = [(t, eta) for t, eta, _ in rows if t >= peak]
     assert all(eta[0] == "estimate" for _, eta in after)
     before = next(eta[1] for t, eta, _ in reversed(rows) if t < peak)
-    later = [eta[1] for t, eta in after if t <= peak + 5 * 60]
-    assert max(later) - before >= timedelta(minutes=5)
-    assert after[-1][1][1] - before >= timedelta(minutes=15)
+    assert all(abs(eta[1] - before) <= timedelta(minutes=5) for _, eta in after)
+    raw_after = [raw for (t, _, _), raw in zip(rows, raws) if t >= peak and raw]
+    assert max(raw_after) - before >= timedelta(minutes=5)
+    assert raw_after[-1] - before >= timedelta(minutes=10)
 
 
 def test_held_finish_never_in_the_past() -> None:

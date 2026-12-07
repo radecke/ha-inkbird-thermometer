@@ -27,7 +27,15 @@ from . import presets
 from .coordinator import InkbirdConfigEntry, InkbirdCoordinator, InkbirdData
 from .entity import InkbirdEntity
 from .protocol import BIT_TIMER_RUNNING, status_bit
-from .session import ETA_ESTIMATE, ETA_STATES, ETA_UNREACHABLE, METHOD_CURVE
+from .session import (
+    ETA_ESTIMATE,
+    ETA_STALL,
+    ETA_STATES,
+    ETA_UNREACHABLE,
+    METHOD_CURVE,
+    session_doneness,
+    session_food,
+)
 
 PARALLEL_UPDATES = 0
 
@@ -108,22 +116,14 @@ class InkbirdSessionSensorEntityDescription(SensorEntityDescription):
 
 def _session_food(coordinator: InkbirdCoordinator) -> str | None:
     session = coordinator.session
-    if session is None or session.food_index is None:
-        return None
-    return presets.FOOD_KEYS[session.food_index]
+    return None if session is None else session_food(session)
 
 
 def _session_doneness(coordinator: InkbirdCoordinator) -> str | None:
-    """Doneness, only for foods where the app offers a choice."""
+    """Doneness, only for foods with a choice (the integration's list or the
+    app's)."""
     session = coordinator.session
-    if (
-        session is None
-        or session.food_index is None
-        or session.doneness_index is None
-        or not presets.has_doneness_choice(session.food_index)
-    ):
-        return None
-    return presets.DONENESS_KEYS[session.doneness_index]
+    return None if session is None else session_doneness(session)
 
 
 def _eta_state(coordinator: InkbirdCoordinator) -> str | None:
@@ -165,7 +165,7 @@ SESSION_SENSORS: tuple[InkbirdSessionSensorEntityDescription, ...] = (
         key="cook_food",
         translation_key="cook_food",
         device_class=SensorDeviceClass.ENUM,
-        options=list(presets.FOOD_KEYS),
+        options=list(presets.FOOD_STATE_KEYS),
         value_fn=_session_food,
         needs_connection=False,
     ),
@@ -217,7 +217,11 @@ class InkbirdSessionSensor(InkbirdEntity, SensorEntity):
     # history; recorded, every new curve would be a new attributes row.
     # The asymptote of the curve model (method curve) is refitted every
     # minute: not recorded either.
-    _unrecorded_attributes = frozenset({"forecast", "asymptote"})
+    # The raw finish (before the median) and the plateau's lower bound are
+    # views too: not recorded.
+    _unrecorded_attributes = frozenset(
+        {"forecast", "asymptote", "raw_finish", "finish_at_least"}
+    )
 
     @property
     def available(self) -> bool:
@@ -236,8 +240,11 @@ class InkbirdSessionSensor(InkbirdEntity, SensorEntity):
         (line / newton / curve, with the fitted ``asymptote`` deg C for
         curve) and the forecast curve ([[unix s, deg C], ...] up to
         the finish) while there is an estimate; method curve and the
-        asymptote in state unreachable; ``reached_at`` (ISO time) once the
-        goal was reached."""
+        asymptote in state unreachable; ``raw_finish`` (ISO time) the
+        estimate before the median while there is one; ``finish_at_least``
+        (ISO time) in state stall, the last finish shown before the plateau
+        while it is still ahead; ``reached_at`` (ISO time) once the goal was
+        reached."""
         if self.entity_description.key != "cook_eta":
             return None
         attributes: dict[str, Any] = {}
@@ -261,6 +268,14 @@ class InkbirdSessionSensor(InkbirdEntity, SensorEntity):
                 attributes["asymptote"] = round(model[0], 1)
             if (forecast := self.coordinator.session_forecast) is not None:
                 attributes["forecast"] = forecast
+            if (raw := self.coordinator.tracker.raw_finish) is not None:
+                attributes["raw_finish"] = raw.isoformat()
+        if eta is not None and eta[0] == ETA_STALL:
+            # While the core temperature stands still: the last smoothed
+            # finish before the plateau, if still ahead (not before).
+            at_least = self.coordinator.tracker.at_least
+            if at_least is not None and at_least > dt_util.utcnow():
+                attributes["finish_at_least"] = at_least.isoformat()
         session = self.coordinator.session
         if session is not None and session.reached_at is not None:
             attributes["reached_at"] = session.reached_at.isoformat()

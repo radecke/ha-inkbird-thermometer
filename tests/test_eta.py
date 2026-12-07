@@ -50,9 +50,8 @@ from custom_components.inkbird_thermometer.session import (
     ETA_MIN_SPAN,
     ETA_STALE_AFTER,
     HISTORY_MAX_COOKS,
-    NEWTON_INFLECTION_MINUTES,
-    NEWTON_RATE_WINDOW,
     STALL_CONFIRM,
+    STALL_CONFIRM_MIN_RATE,
     STALL_ENTER_FRACTION,
     STALL_EXIT_GAP,
     STALL_EXIT_RATE,
@@ -60,12 +59,13 @@ from custom_components.inkbird_thermometer.session import (
     STALL_MAX_GAP,
     STALL_MIN_GOAL_GAP,
     STALL_MIN_RATE,
+    STALL_TEMP_MAX,
     STALL_NEWTON_FRACTION,
     STALL_PLATEAU_RATE,
     CookSession,
+    CookTracker,
     Peak,
     StallState,
-    _slope,
     add_curve_point,
     append_history,
     curve_from_data,
@@ -73,7 +73,6 @@ from custom_components.inkbird_thermometer.session import (
     eta_state,
     history_record,
     lowered_start,
-    newton_inflection,
     newton_remaining,
     peak_rate,
     rise_index,
@@ -93,7 +92,7 @@ OVEN = "number.int_11i_b_oven_temperature"
 ALARM_EVENT = "event.int_11i_b_alarm"
 
 BRISKET = 9  # beef_brisket
-STEAK = 8
+STEAK = 1  # beef: same table as the retired steaks (index 8)
 CUSTOM = 26
 
 
@@ -124,7 +123,9 @@ def test_constants() -> None:
     assert STALL_MIN_RATE == -0.01
     assert STALL_MAX_GAP == 1.0
     assert STALL_EXIT_GAP == 1.5
-    assert STALL_MIN_GOAL_GAP == 10.0
+    assert STALL_MIN_GOAL_GAP == 5.0
+    assert STALL_TEMP_MAX == 85.0
+    assert STALL_CONFIRM_MIN_RATE == -0.07
     assert STALL_MAX_DROP == 2.5
     assert ETA_STALE_AFTER == 300
     assert COMPLETE_MIN_DURATION == 600
@@ -192,66 +193,33 @@ def test_newton_against_analytic_curve() -> None:
     analytic = tau * math.log((oven - v_last) / (oven - goal))
     peak = (oven - start) / tau  # rate at the start (deg C/s)
     s = _session(start_temperature=start, target=goal, oven_temperature=oven)
-    del peak  # the inflection is decided on the curve (newton_inflection)
-    state, finish, method = eta_state(s, readings, newton=True)
+    del peak  # unused: Newton is chosen from the oven temperature, not from the rate
+    state, finish, method = eta_state(s, readings)
     assert state == "estimate" and method == "newton"
     expected = dt_util.utc_from_timestamp(t_last + analytic)
     assert abs((finish - expected).total_seconds()) <= 180
     # The straight line misses by far (the rise keeps slowing down).
-    state, line_finish, method = eta_state(
-        s.with_(oven_temperature=None), readings, newton=True
-    )
+    state, line_finish, method = eta_state(s.with_(oven_temperature=None), readings)
     assert method == "line"
     assert (expected - line_finish).total_seconds() > 600
 
 
-def test_line_or_newton_choice() -> None:
-    """Newton once latched and the oven temperature is above the goal."""
-    oven, start, tau = 120.0, 20.0, 3600.0
-    readings = _exponential(oven, start, tau, 1800)[-31:]
-    s = _session(start_temperature=start, target=90.0, oven_temperature=oven)
-
-    def method(session: CookSession, newton: bool) -> str | None:
-        return eta_state(session, readings, newton=newton)[2]
-
-    assert method(s, True) == "newton"
-    assert method(s, False) == "line"  # not latched (yet)
-    assert method(s.with_(oven_temperature=None), True) == "line"
-    assert method(s.with_(oven_temperature=90.0), True) == "line"  # = goal
-    assert method(s.with_(oven_temperature=80.0), True) == "line"
-
-
-def test_newton_latch_needs_three_minutes() -> None:
-    """D: the 5-minute curve rate below 0.9 x peak on 3 consecutive points."""
-    # 0.5 deg C/min (peak), then 0.4 deg C/min (below 0.45).
-    curve = _curve((0.5, 30), (0.4, 20), start=20.0)
-    peak = peak_rate(curve, 20.0)
-    assert peak.rate * 60 == pytest.approx(0.5, abs=0.01)
-    flags = [
-        newton_inflection(curve[: i + 1], 20.0, peak_rate(curve[: i + 1], 20.0))
-        for i in range(len(curve))
-    ]
-    first = flags.index(True)
-    # The 5-minute window lies fully in the slower part from minute 35 on
-    # (one point earlier it is already below 0.45); 3 points needed.
-    below = [
-        i
-        for i in range(len(curve))
-        if (rate := curve_rate5(curve[: i + 1])) is not None and rate < 0.9 * peak.rate
-    ]
-    assert first == below[0] + NEWTON_INFLECTION_MINUTES - 1
-    # One slow minute (a noisy sample) is not enough.
-    blip = list(curve[:31])
-    blip[-1] = (blip[-1][0], blip[-1][1] - 1.0)
-    assert not newton_inflection(blip, 20.0, peak_rate(blip, 20.0))
-    # No peak or no rise: never.
-    assert not newton_inflection(curve, 20.0, None)
-    assert not newton_inflection(curve, None, peak)
-
-
-def curve_rate5(curve: list[tuple[int, float]]) -> float | None:
-    """5-minute slope of the curve (as newton_inflection uses it)."""
-    return _slope(curve, NEWTON_RATE_WINDOW, NEWTON_RATE_WINDOW - 60)
+@pytest.mark.parametrize(
+    ("oven", "goal", "tau"), [(120.0, 90.6, 3600.0), (200.0, 74.0, 1800.0)]
+)
+def test_line_or_newton_choice(oven: float, goal: float, tau: float) -> None:
+    """Newton from the rise on while the oven temperature is above the goal
+    (no wait for the inflection); else the straight line."""
+    start = 20.0
+    readings = _exponential(oven, start, tau, int(tau * 0.1))[-31:]  # early, T ~ 30
+    s = _session(start_temperature=start, target=goal, oven_temperature=oven)
+    assert eta_state(s, readings)[2] == "newton"
+    assert eta_state(s.with_(oven_temperature=None), readings)[2] == "line"
+    assert eta_state(s.with_(oven_temperature=goal), readings)[2] == "line"
+    assert eta_state(s.with_(oven_temperature=goal - 10), readings)[2] == "line"
+    # Never shorter than the straight line at the same rate.
+    line = eta_state(s.with_(oven_temperature=None), readings)[1]
+    assert eta_state(s, readings)[1] >= line
 
 
 def test_newton_guards() -> None:
@@ -345,7 +313,7 @@ def test_stall_enter_and_exit() -> None:
     curve = _curve((0.5, 70), (0.02, 40), (0.4, 30))
     flags = _run_stall(_brisket(), curve)
     first = flags.index(True)
-    assert 85 < first < 105  # 20 confirmed minutes into the plateau
+    assert 75 < first < 105  # 10 confirmed minutes into the plateau
     assert all(flags[first:110])  # held through the plateau
     assert not flags[-1]  # left once the rise is back above half the peak
     last = len(flags) - 1 - flags[::-1].index(True)
@@ -354,9 +322,9 @@ def test_stall_enter_and_exit() -> None:
     assert sum(1 for a, b in itertools.pairwise(flags) if b and not a) == 1
 
 
-def test_stall_needs_twenty_consecutive_minutes() -> None:
+def test_stall_needs_ten_consecutive_minutes() -> None:
     """F: the stall shows only after STALL_CONFIRM minutes of the condition."""
-    assert STALL_CONFIRM == 20
+    assert STALL_CONFIRM == 10
     session = _brisket()
     curve = _curve((0.5, 70), (0.02, 40))
     conditions = [
@@ -375,13 +343,15 @@ def test_stall_needs_twenty_consecutive_minutes() -> None:
     flat = _curve((0.5, 70), (0.0, 20))
     rising = _curve((0.5, 70), (0.0, 18), (0.5, 2))
     assert update_stall(
-        StallState(count=19), session, flat, peak_rate(flat, 20.0)
+        StallState(count=STALL_CONFIRM - 1), session, flat, peak_rate(flat, 20.0)
     ).stalled
     assert update_stall(
-        StallState(count=18), session, flat, peak_rate(flat, 20.0)
-    ) == StallState(count=19)
+        StallState(count=STALL_CONFIRM - 2), session, flat, peak_rate(flat, 20.0)
+    ) == StallState(count=STALL_CONFIRM - 1)
     assert (
-        update_stall(StallState(count=19), session, rising, peak_rate(rising, 20.0))
+        update_stall(
+            StallState(count=STALL_CONFIRM - 1), session, rising, peak_rate(rising, 20.0)
+        )
         == StallState()
     )
 
@@ -398,8 +368,8 @@ def test_stall_hysteresis() -> None:
         part = between[: i + 1]
         state = update_stall(state, session, part, peak_rate(part, 20.0))
     assert state.stalled
-    # Above 80 deg C the stall ends whatever the rate.
-    hot = _curve((0.5, 70), (0.02, 30), start=46)  # plateau at ~81 deg C
+    # Above 85 deg C the stall ends whatever the rate.
+    hot = _curve((0.5, 70), (0.02, 30), start=56)  # plateau at ~91 deg C
     assert not update_stall(STALLED, session, hot, peak_rate(hot, 20.0)).stalled
     # A falling probe (pulled, resting) ends it too: more than 1.5 deg C
     # below the cook's maximum; 1 deg C below holds.
@@ -422,14 +392,14 @@ def test_no_stall_cases() -> None:
     assert not any(_run_stall(_session(food_index=STEAK, target=91.0), curve))
     # No food known.
     assert not any(_run_stall(_session(target=91.0), curve))
-    # Plateau below 60 deg C (30 + 25 = 55) and above 80 deg C.
+    # Plateau below 60 deg C (30 + 25 = 55) and above 85 deg C.
     low = _curve((0.5, 50), (0.02, 40))
     assert not any(_run_stall(_brisket(), low))
     high = _curve((0.5, 110), (0.02, 40))
     assert not any(_run_stall(_brisket(target=95.0), high))
-    # Goal less than 10 deg C above the plateau (~65 deg C), or no goal.
-    assert not any(_run_stall(_brisket(target=74.0), curve))
-    assert any(_run_stall(_brisket(target=76.5), curve))
+    # Goal less than 5 deg C above the plateau (~65.8 deg C), or no goal.
+    assert not any(_run_stall(_brisket(target=69.5), curve))
+    assert any(_run_stall(_brisket(target=71.5), curve))
     assert not any(_run_stall(_brisket(mode=MODE_LOW, target=None, low=50.0), curve))
     # Peak below 0.1 deg C/min: a slow cook, not a stall.
     slow = _curve((0.06, 300), (0.01, 40), start=50.0)
@@ -527,8 +497,8 @@ def test_history_record_and_cap() -> None:
         "ended": ended.isoformat(),
         "duration_s": 7200,
         "time_to_goal_s": None,
-        "food": "beef_brisket",
-        "doneness": "well_done",
+        "food": "brisket",
+        "doneness": None,
         "mode": MODE_HIGH,
         "target": 91.0,
         "low": None,
@@ -701,11 +671,107 @@ async def test_curve_restored_after_restart(
     assert _state(hass, OVEN) == "110.0"  # available without a connection
 
 
+@pytest.mark.parametrize(
+    ("oven", "goal", "expected"),
+    [(120.0, 90.6, "newton"), (200.0, 74.0, "newton"), (None, 90.6, "line")],
+)
+async def test_newton_from_the_rise_and_after_0_5_1b1_restore(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    no_ble,
+    freezer,
+    hass_storage,
+    oven: float | None,
+    goal: float,
+    expected: str,
+) -> None:
+    """A cook stored by 0.5.1b1 (``newton`` false, still on the rise, the
+    oven temperature set) estimates with Newton at once after the update.
+    The inflection decides nothing; without an oven temperature: the line."""
+    session = _session(start_temperature=40.0, target=goal, oven_temperature=oven)
+    curve = [[i * 60, 40.0 + 0.5 * i] for i in range(30)]
+    hass_storage[session_storage_key(entry.entry_id)] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": session_storage_key(entry.entry_id),
+        "data": {"session": session.as_dict(), "curve": curve, "newton": False},
+    }
+    freezer.move_to(T0 + timedelta(minutes=30))
+    coord = await _setup(hass, entry)
+    _attach_authenticated(coord)
+    _feed(hass, coord, freezer, lambda t: 55.0 + 0.5 * t / 60, 6 * 60)
+    await hass.async_block_till_done()
+    assert hass.states.get(ETA).state == "estimate"
+    assert hass.states.get(ETA).attributes["method"] == expected
+    # The oven temperature cleared: the line again, as before.
+    await hass.services.async_call(
+        "number", "set_value", {"entity_id": OVEN, "value": 0}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(ETA).attributes["method"] == "line"
+
+
+@pytest.mark.parametrize(
+    ("oven", "method", "shown"),
+    [
+        (120.0, "line", False),  # 0.5.1b1 line estimate, oven above goal: dropped
+        (120.0, "newton", True),  # a held Newton estimate stays
+        (None, "line", True),  # no oven temperature: unchanged
+    ],
+)
+async def test_held_line_estimate_dropped_on_restore_with_oven(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    no_ble,
+    freezer,
+    hass_storage,
+    oven: float | None,
+    method: str,
+    shown: bool,
+) -> None:
+    """After a restore the held line estimate of 0.5.1b1 must not show while
+    the oven temperature is above the goal: ``estimating`` until Newton has
+    data. Held Newton estimates and the no-oven case keep showing."""
+    session = _session(start_temperature=40.0, target=90.6, oven_temperature=oven)
+    curve = [[i * 60, 40.0 + 0.5 * i] for i in range(30)]
+    now = T0 + timedelta(minutes=30)
+    held = {
+        "finish": (now + timedelta(minutes=90)).isoformat(),
+        "method": method,
+        "at": now.timestamp() - 20,
+    }
+    hass_storage[session_storage_key(entry.entry_id)] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": session_storage_key(entry.entry_id),
+        "data": {
+            "session": session.as_dict(),
+            "curve": curve,
+            "newton": False,
+            "held_eta": held,
+        },
+    }
+    freezer.move_to(now)
+    coord = await _setup(hass, entry)
+    _attach_authenticated(coord)
+    if shown:
+        assert hass.states.get(ETA).state == "estimate"
+        assert hass.states.get(ETA).attributes["method"] == method
+    else:
+        assert hass.states.get(ETA).state == "estimating"
+        assert hass.states.get(ETA).attributes.get("method") is None
+        assert _state(hass, FINISH) == STATE_UNAVAILABLE  # no line value
+        _feed(hass, coord, freezer, lambda t: 55.0 + 0.5 * t / 60, 6 * 60)
+        await hass.async_block_till_done()
+        assert hass.states.get(ETA).state == "estimate"
+        assert hass.states.get(ETA).attributes["method"] == "newton"
+
+
 async def test_old_stored_session_loads(
     hass: HomeAssistant, entry: MockConfigEntry, no_ble, hass_storage
 ) -> None:
     """0.3 data: no oven temperature in the session, no curve, no stall."""
-    old = _session(food_index=8).as_dict()
+    old = _session(food_index=1).as_dict()
     del old["oven_temperature"]
     hass_storage[session_storage_key(entry.entry_id)] = {
         "version": 1,
@@ -714,7 +780,7 @@ async def test_old_stored_session_loads(
         "data": {"session": old},
     }
     coord = await _setup(hass, entry)
-    assert coord.session == _session(food_index=8)
+    assert coord.session == _session(food_index=1)
     assert coord.session.oven_temperature is None
     assert coord.curve == [] and coord.peak_rate is None
     assert not coord.stalled
@@ -825,7 +891,7 @@ async def test_history_written_on_finish(
     cooks = hass_storage[history_storage_key(entry.entry_id)]["data"]["cooks"]
     assert len(cooks) == 1
     record = cooks[0]
-    assert record["food"] == "steak"
+    assert record["food"] == "beef_steak"
     assert record["target"] == 60.0
     assert record["oven_temperature"] == 150.0
     assert record["start_temperature"] == 40.0
@@ -840,7 +906,7 @@ async def test_history_written_on_finish(
     assert diag["cook_history"]["count"] == 1
     assert "curve" not in diag["cook_history"]["last"]
     assert diag["cook_history"]["last"]["curve_points"] == 7
-    assert diag["cook_history"]["last"]["food"] == "steak"
+    assert diag["cook_history"]["last"]["food"] == "beef_steak"
 
     # A short cook (accidental start) is not stored.
     await hass.services.async_call(
@@ -1127,7 +1193,7 @@ def test_lowered_start() -> None:
     assert lowered_start(s.with_(start_temperature=None), 15.0, False) is None
 
 
-async def test_newton_latched_until_oven_cleared(
+async def test_newton_until_oven_cleared(
     hass: HomeAssistant, entry, no_ble, clock, freezer, hass_storage
 ) -> None:
     coord = await _start(hass, entry, freezer, target=90, oven_temperature=120)
@@ -1135,7 +1201,6 @@ async def test_newton_latched_until_oven_cleared(
     _feed(hass, coord, freezer, lambda t: 120 - 80 * math.exp(-t / tau), 40 * 60)
     await hass.async_block_till_done()
     assert hass.states.get(ETA).attributes["method"] == "newton"
-    assert coord.newton_latched
     # A fast rise again (lid opened and closed, fire stoked): still Newton.
     base = coord.tracker.readings[-1][1]
     _feed(hass, coord, freezer, lambda t: base + 2 * t / 60, 5 * 60)
@@ -1144,13 +1209,12 @@ async def test_newton_latched_until_oven_cleared(
     freezer.tick(61)
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
-    assert hass_storage[session_storage_key(entry.entry_id)]["data"]["newton"] is True
+    assert "newton" not in hass_storage[session_storage_key(entry.entry_id)]["data"]
     # Oven temperature cleared: back to the straight line.
     await hass.services.async_call(
         "number", "set_value", {"entity_id": OVEN, "value": 0}, blocking=True
     )
     await hass.async_block_till_done()
-    assert not coord.newton_latched
     assert hass.states.get(ETA).attributes["method"] == "line"
 
 
@@ -1198,7 +1262,6 @@ async def test_stored_newton_and_reached_at_restored(
     }
     coord = await _setup(hass, entry)
     assert coord.session == session
-    assert coord.newton_latched
     assert coord.tracker.last_reading == (T0.timestamp() + 3 * 3600, 91.5)
     # From the session: done also while disconnected.
     assert _state(hass, ETA) == "done"
@@ -1208,6 +1271,34 @@ async def test_stored_newton_and_reached_at_restored(
     # An unusable reached_at is ignored, not the whole session.
     data["reached_at"] = "garbage"
     assert CookSession.from_dict(data) == session.with_(reached_at=None)
+
+
+def test_store_without_newton_key_and_old_store_compatible() -> None:
+    """Both directions of the store format (the ``newton`` key is gone).
+
+    A store of 0.5.1b2 (``newton`` true) loads and the key is ignored. The
+    store of this version has no ``newton`` key. 0.5.1b2 reads that key with
+    ``stored.get("newton", False)`` (session.py of 8838e9a, restore), so a
+    missing key loads there as ``False``. Every other key that 0.5.1b2
+    reads with ``stored[...]`` is still written, inside its try/except.
+    """
+    session = _brisket(oven_temperature=110.0, start_temperature=20.0)
+    curve = [[i * 60, 20.0 + 0.5 * i] for i in range(30)]
+    old_store = {"curve": curve, "newton": True, "stall_count": 2}
+    tracker = CookTracker()
+    tracker.restore(session, old_store)
+    assert tracker.curve == [(o, v) for o, v in curve]
+    assert "newton" not in tracker.as_store()
+    assert not hasattr(tracker, "newton_latched")
+    new_store = tracker.as_store()
+    # What 0.5.1b2 does with the store of this version:
+    assert bool(new_store.get("newton", False)) is False
+    for key in ("rise_at", "rate_from", "stall_exit"):
+        assert key in new_store  # read as stored[key] there
+    again = CookTracker()
+    again.restore(session, new_store)
+    assert again.curve == tracker.curve
+    assert again.as_store() == new_store
 
 
 # ------------------------------------------------------------ round 3
@@ -1277,16 +1368,6 @@ def test_peak_skips_probe_pull_and_rebound() -> None:
     # Without the drop the same rebound would have been the peak.
     raw = max(curve_rate(curve[: i + 1]) or 0 for i in range(len(curve)))
     assert raw * 60 > 0.5
-    # The Newton inflection uses that peak: 0.25 deg C/min is below 0.9 x
-    # 0.3; the windows touching the drop and its rebound do not count.
-    slower = _curve((0.3, 60), (-10.0, 1), (3.0, 3), (0.25, 30), start=40.0)
-
-    def inflection(points: int) -> bool:
-        part = slower[:points]
-        return newton_inflection(part, 30.0, peak_rate(part, 30.0))
-
-    assert not inflection(66)  # in the rebound block
-    assert inflection(len(slower))
 
 
 def test_eta_slow_rise_and_cap() -> None:
@@ -1299,15 +1380,13 @@ def test_eta_slow_rise_and_cap() -> None:
     assert eta_state(line, _ramp(0.0, 300, start=70.0))[0] == "estimating"
     assert eta_state(line, _ramp(0.01, 300, start=70.0))[0] == "estimating"
     oven = line.with_(oven_temperature=120.0)
-    state, finish, method = eta_state(oven, _ramp(0.03, 300, start=70.0), newton=True)
+    state, finish, method = eta_state(oven, _ramp(0.03, 300, start=70.0))
     assert (state, method) == ("estimate", "newton")
     # Newton result more than 24 h away (D): no estimate.
-    assert eta_state(oven, _ramp(0.005, 300, start=70.0), newton=True)[0] == (
-        "estimating"
-    )
+    assert eta_state(oven, _ramp(0.005, 300, start=70.0))[0] == ("estimating")
     # Falling: no Newton estimate either (newton_remaining).
     falling = _ramp(-0.1, 300, start=75.0)
-    assert eta_state(oven, falling, newton=True)[0] == "estimating"
+    assert eta_state(oven, falling)[0] == "estimating"
 
 
 def test_eta_stale_flag() -> None:

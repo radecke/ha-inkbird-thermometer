@@ -7,11 +7,13 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant.components import websocket_api
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from . import presets
-from .const import DOMAIN
+from .const import DOMAIN, recent_signal
 from .coordinator import InkbirdConfigEntry
 
 
@@ -20,6 +22,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     """Register the commands (once, from async_setup)."""
     websocket_api.async_register_command(hass, ws_presets)
     websocket_api.async_register_command(hass, ws_session)
+    websocket_api.async_register_command(hass, ws_recent)
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/presets"})
@@ -95,3 +98,54 @@ def ws_session(
             "custom": coordinator.custom_settings,
         },
     )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/recent",
+        vol.Required("entry_id"): str,
+        vol.Optional("subscribe", default=False): bool,
+    }
+)
+@callback
+def ws_recent(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """The last distinct starts (newest first). With ``subscribe`` the same
+    payload follows now and after every change, as events."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if (
+        entry is None
+        or entry.domain != DOMAIN
+        or entry.state is not ConfigEntryState.LOADED
+    ):
+        connection.send_error(
+            msg["id"],
+            websocket_api.ERR_NOT_FOUND,
+            "No loaded Inkbird thermometer has this entry_id",
+        )
+        return
+    coordinator = entry.runtime_data
+    entry_id = entry.entry_id
+
+    def _payload(recent: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"entry_id": entry_id, "recent": recent}
+
+    if not msg["subscribe"]:
+        connection.send_result(msg["id"], _payload(list(coordinator.recent)))
+        return
+
+    @callback
+    def _changed(recent: list[dict[str, Any]]) -> None:
+        connection.send_message(
+            websocket_api.event_message(msg["id"], _payload(recent))
+        )
+
+    # Per entry, not per coordinator: survives a reload of the entry.
+    connection.subscriptions[msg["id"]] = async_dispatcher_connect(
+        hass, recent_signal(entry_id), _changed
+    )
+    connection.send_result(msg["id"])
+    _changed(list(coordinator.recent))

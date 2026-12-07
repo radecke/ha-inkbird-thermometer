@@ -426,7 +426,7 @@ async def test_update_values_after_a_restart(
     """T3: after a restart (no ack, no 0x24 yet) target, low, pre-alarm,
     food and doneness come from the session; deg F round trip exact."""
     freezer.move_to(T0 + timedelta(minutes=30))
-    session = _session(target=62.8, pre_alarm=5, food_index=8, doneness_index=2)
+    session = _session(target=62.8, pre_alarm=5, food_index=1, doneness_index=2)
     hass_storage[session_storage_key(entry.entry_id)] = {
         "version": 1,
         "minor_version": 1,
@@ -438,7 +438,7 @@ async def test_update_values_after_a_restart(
     assert cook.mode == MODE_HIGH
     assert cook.high_f100 == 14500  # 62.8 deg C = 145 deg F, as acked
     assert cook.pre_alarm_f == 9
-    assert (cook.food, cook.doneness) == (9, DONENESS_BYTES[2])
+    assert (cook.food, cook.doneness) == (2, DONENESS_BYTES[2])  # beef
     assert coord._update_values(T0, None, None, None, 36).pre_alarm_f == 36
     with pytest.raises(ServiceValidationError):
         coord._update_values(T0 + timedelta(seconds=1), None, None, None, None)
@@ -557,10 +557,10 @@ async def test_update_cook_pre_alarm_only_in_target_mode(
     assert (coord.session.mode, coord.session.pre_alarm) == (MODE_HIGH, 20)
 
 
-async def test_pre_alarm_select_follows_the_mode(
+async def test_pre_alarm_number_follows_the_mode(
     hass: HomeAssistant, entry, no_ble, clock, freezer
 ) -> None:
-    """The select refuses a pre-alarm with a range or a lower limit alone
+    """The number refuses a pre-alarm with a range or a lower limit alone
     ("off" is fine); in target mode it sets it."""
     coord = await _start(hass, entry, freezer, target=80, low=60, food_index=CUSTOM)
     assert coord.data.target_mode == MODE_RANGE
@@ -577,14 +577,17 @@ async def test_pre_alarm_select_follows_the_mode(
     await _update(hass, entry, mode="target", target=80)
     await _select_pre_alarm(hass, "10")
     assert coord.session.pre_alarm == 10
-    assert _state(hass, "select.int_11i_b_pre_alarm") == "10"
+    assert _state(hass, "number.int_11i_b_pre_alarm") == "10"
 
 
 async def _select_pre_alarm(hass: HomeAssistant, option: str) -> None:
     await hass.services.async_call(
-        "select",
-        "select_option",
-        {"entity_id": "select.int_11i_b_pre_alarm", "option": option},
+        "number",
+        "set_value",
+        {
+            "entity_id": "number.int_11i_b_pre_alarm",
+            "value": 0 if option == "off" else int(option),
+        },
         blocking=True,
     )
     await hass.async_block_till_done()

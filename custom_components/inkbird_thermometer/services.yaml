@@ -30,18 +30,87 @@ start_cook:
             - range
             - low
     pre_alarm:
-      default: "off"
+      selector:
+        number:
+          min: 0
+          max: 140
+          step: 1
+          unit_of_measurement: "°C"
+          mode: box
+    food:
       selector:
         select:
-          translation_key: pre_alarm
+          translation_key: cook_food
+          mode: dropdown
           options:
-            - "off"
-            - "5"
-            - "10"
-            - "20"
-            - "30"
+            - beef_steak
+            - roast_beef
+            - beef_pot_roast
+            - tafelspitz
+            - brisket
+            - pulled_beef
+            - veal_steak
+            - veal_roast
+            - veal_shank
+            - pork_tenderloin
+            - pork_chop
+            - pork_loin_roast
+            - pork_neck
+            - pork_roast
+            - crackling_roast
+            - pork_belly
+            - spareribs
+            - pulled_pork
+            - kassler
+            - fresh_ham
+            - precooked_ham
+            - chicken_breast
+            - chicken_thigh
+            - chicken_whole
+            - turkey_breast
+            - turkey_leg
+            - turkey_whole
+            - duck_breast
+            - duck_legs
+            - duck_whole
+            - goose_breast
+            - goose_whole
+            - lamb_rack
+            - lamb_leg
+            - lamb_shoulder
+            - venison
+            - red_deer_saddle
+            - red_deer_roast
+            - wild_boar_saddle
+            - wild_boar_roast
+            - fish
+            - salmon
+            - tuna
+            - pike_perch
+            - pollock
+            - sea_bream
+            - cod
+            - trout
+            - halibut
+            - shrimp
+            - lobster
+            - scallops
+            - burger
+            - ground_meat
+            - meatloaf
+            - ground_poultry
+            - sausage_raw
+            - custom
+    doneness_level:
+      selector:
+        select:
+          translation_key: cook_doneness_level
+          options:
+            - rare
+            - medium_rare
+            - medium
+            - well_done
     food_index:
-      default: 26
       selector:
         number:
           min: 0
@@ -97,14 +166,12 @@ update_cook:
             - low
     pre_alarm:
       selector:
-        select:
-          translation_key: pre_alarm
-          options:
-            - "off"
-            - "5"
-            - "10"
-            - "20"
-            - "30"
+        number:
+          min: 0
+          max: 140
+          step: 1
+          unit_of_measurement: "°C"
+          mode: box
 finish_cook:
   target:
     entity:

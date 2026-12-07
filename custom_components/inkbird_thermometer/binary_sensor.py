@@ -51,6 +51,7 @@ STATUS_SENSORS: tuple[InkbirdStatusEntityDescription, ...] = (
     InkbirdStatusEntityDescription(
         key="probe_connected",
         translation_key="probe_connected",
+        entity_registry_enabled_default=False,
         device_class=BinarySensorDeviceClass.CONNECTIVITY,
         entity_category=EntityCategory.DIAGNOSTIC,
         bits=(BIT_PROBE_CONNECTED,),
@@ -58,12 +59,14 @@ STATUS_SENSORS: tuple[InkbirdStatusEntityDescription, ...] = (
     InkbirdStatusEntityDescription(
         key="probe_charging",
         translation_key="probe_charging",
+        entity_registry_enabled_default=False,
         device_class=BinarySensorDeviceClass.BATTERY_CHARGING,
         bits=(BIT_PROBE_CHARGING,),
     ),
     InkbirdStatusEntityDescription(
         key="station_charging",
         translation_key="station_charging",
+        entity_registry_enabled_default=False,
         device_class=BinarySensorDeviceClass.BATTERY_CHARGING,
         entity_category=EntityCategory.DIAGNOSTIC,
         bits=(BIT_STATION_CHARGING,),

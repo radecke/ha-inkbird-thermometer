@@ -124,6 +124,23 @@ def history_storage_key(entry_id: str) -> str:
     return f"{DOMAIN}.{entry_id}.cooks"
 
 
+# Recent starts (the last distinct start_cook calls, one file per config entry).
+RECENT_STORAGE_VERSION: Final = 1
+RECENT_MAX: Final = 4
+
+
+def recent_storage_key(entry_id: str) -> str:
+    """Storage key of an entry's recent starts."""
+    return f"{DOMAIN}.{entry_id}.recent"
+
+
+def recent_signal(entry_id: str) -> str:
+    """Dispatcher signal for a change of an entry's recent starts. It belongs
+    to the entry, not to a coordinator: a websocket subscription survives a
+    reload of the entry and keeps no coordinator alive."""
+    return f"{DOMAIN}_recent_{entry_id}"
+
+
 # Lovelace card served by the integration.
 CARD_FILENAME: Final = "inkbird-cook-card.js"
 CARD_URL: Final = f"/{DOMAIN}/{CARD_FILENAME}"

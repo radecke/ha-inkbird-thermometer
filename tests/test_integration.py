@@ -50,7 +50,7 @@ LOW = "number.int_11i_b_lower_limit"
 TIMER_DURATION = "number.int_11i_b_timer_duration"
 CALIBRATION = "number.int_11i_b_calibration"
 ALARM_MODE = "select.int_11i_b_alarm_mode"
-PRE_ALARM = "select.int_11i_b_pre_alarm"
+PRE_ALARM = "number.int_11i_b_pre_alarm"
 UNIT = "select.int_11i_b_display_unit"
 DISPLAY_OFF = "select.int_11i_b_display_off_after"
 SOUND = "switch.int_11i_b_sound"
@@ -77,6 +77,13 @@ STATUS_BINARY_SENSORS = [
     "binary_sensor.int_11i_b_probe_battery_alarm",
     "binary_sensor.int_11i_b_timer_alarm",
     TIMER_RUNNING,
+]
+
+# Status sensors that are disabled by default (everything else is enabled).
+DISABLED_BY_DEFAULT = [
+    PROBE_CONNECTED,
+    "binary_sensor.int_11i_b_probe_charging",
+    "binary_sensor.int_11i_b_station_charging",
 ]
 
 # ff03 samples from the device (before / after authentication).
@@ -331,6 +338,19 @@ async def _setup(
     hass: HomeAssistant, entry: MockConfigEntry
 ) -> coord_mod.InkbirdCoordinator:
     assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry.runtime_data
+
+
+async def _setup_with_status_sensors(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> coord_mod.InkbirdCoordinator:
+    """Set up, enable the status sensors that are off by default, reload."""
+    await _setup(hass, entry)
+    registry = er.async_get(hass)
+    for entity_id in DISABLED_BY_DEFAULT:
+        registry.async_update_entity(entity_id, disabled_by=None)
+    assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     return entry.runtime_data
 
@@ -761,7 +781,7 @@ def _status(*bits: int) -> bytes:
 async def test_connect_reads_device_state(
     hass: HomeAssistant, entry, no_ble, clock
 ) -> None:
-    coord = await _setup(hass, entry)
+    coord = await _setup_with_status_sensors(hass, entry)
     device = FakeDevice(coord)
     device.target = bytes.fromhex("0110744074400a03")  # 165 deg F, as captured
     client = FakeClient(device)
@@ -769,7 +789,7 @@ async def test_connect_reads_device_state(
     assert _state(hass, TARGET) == "73.9"
     assert _state(hass, LOW) == STATE_UNKNOWN
     assert _state(hass, ALARM_MODE) == "target"
-    assert _state(hass, PRE_ALARM) == "off"
+    assert _state(hass, PRE_ALARM) == "0"
     assert _state(hass, UNIT) == "celsius"
     assert _state(hass, DISPLAY_OFF) == "120"
     assert _state(hass, SOUND) == "on"
@@ -791,6 +811,25 @@ async def test_connect_reads_device_state(
     assert reg_entry is not None and reg_entry.disabled_by is not None
     assert coord.time_sync_ack == NOW
     assert coord.history is not None and len(coord.history.samples) == 23
+
+
+async def test_status_sensors_disabled_by_default(
+    hass: HomeAssistant, entry, no_ble
+) -> None:
+    """Only the three rarely used status sensors start disabled."""
+    await _setup(hass, entry)
+    registry = er.async_get(hass)
+    for entity_id in STATUS_BINARY_SENSORS:
+        reg_entry = registry.async_get(entity_id)
+        assert reg_entry is not None, entity_id
+        if entity_id in DISABLED_BY_DEFAULT:
+            assert reg_entry.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+            assert hass.states.get(entity_id) is None
+        else:
+            assert reg_entry.disabled_by is None, entity_id
+            assert hass.states.get(entity_id) is not None
+    connected = registry.async_get(CONNECTED)
+    assert connected is not None and connected.disabled_by is None
 
 
 async def test_init_tolerates_refused_and_missing_answers(
@@ -840,7 +879,7 @@ async def test_start_cook_service_modes(
     assert _state(hass, TARGET) == "60.0"
     assert _state(hass, LOW) == "50.0"
     assert _state(hass, ALARM_MODE) == "range"
-    assert _state(hass, PRE_ALARM) == "off"
+    assert _state(hass, PRE_ALARM) == "0"
 
     # Target with food 2 (chicken) and doneness 3 (05); verified high layout.
     await hass.services.async_call(
@@ -852,7 +891,7 @@ async def test_start_cook_service_modes(
     assert device.written[-1] == bytes.fromhex("090101107440e02e05030423010000")
     assert _state(hass, ALARM_MODE) == "target"
     assert _state(hass, LOW) == STATE_UNKNOWN
-    assert _state(hass, PRE_ALARM) == "off"
+    assert _state(hass, PRE_ALARM) == "0"
 
     # Lower limit only.
     await hass.services.async_call(
@@ -938,19 +977,19 @@ async def test_alarm_mode_needs_known_temperatures(
         await _select(hass, ALARM_MODE, "range")
 
 
-async def test_pre_alarm_select(hass: HomeAssistant, entry, no_ble, clock) -> None:
+async def test_pre_alarm_number(hass: HomeAssistant, entry, no_ble, clock) -> None:
     coord = await _setup(hass, entry)
     _, device = _attach(coord)
     # Without a target: the pre-alarm frame alone, answered with 0x24.
-    await _select(hass, PRE_ALARM, "20")
+    await _set_number(hass, PRE_ALARM, 20)
     assert device.written[-1] == bytes.fromhex("06230124000000")
     assert _state(hass, PRE_ALARM) == "20"
     # With a target: target and pre-alarm are sent again together.
     await _set_number(hass, TARGET, 60)
     assert device.written[-1] == bytes.fromhex("09010110b036e02e001b06230124000000")
-    await _select(hass, PRE_ALARM, "off")
+    await _set_number(hass, PRE_ALARM, 0)
     assert device.written[-1] == bytes.fromhex("09010110b036e02e001b0423010000")
-    assert _state(hass, PRE_ALARM) == "off"
+    assert _state(hass, PRE_ALARM) == "0"
 
 
 async def test_timer(hass: HomeAssistant, entry, no_ble, clock) -> None:
@@ -1061,7 +1100,7 @@ async def test_setting_refused_raises(
 
 
 async def test_status_bits_and_alarm_events(hass: HomeAssistant, entry, no_ble) -> None:
-    coord = await _setup(hass, entry)
+    coord = await _setup_with_status_sensors(hass, entry)
     _attach(coord)
     coord.async_update_listeners()
     await hass.async_block_till_done()

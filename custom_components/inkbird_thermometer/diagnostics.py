@@ -11,6 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .coordinator import InkbirdConfigEntry
+from .presets import read_cook_record
 
 TO_REDACT = {CONF_ADDRESS, "mac", "probe_address"}
 
@@ -68,7 +69,6 @@ async def async_get_config_entry_diagnostics(
         "stalled": coordinator.stalled,
         "stall_confirm_minutes": coordinator.tracker.stall.count,
         "stall_seen": coordinator.stall_seen,
-        "newton_latched": coordinator.newton_latched,
         "rise_reached": coordinator.tracker.rise_reached,
         "rate_from": coordinator.tracker.rate_from,
         # Curve model (method curve): fitted asymptote and time constant.
@@ -89,7 +89,7 @@ async def async_get_config_entry_diagnostics(
             if not coordinator.cook_history
             else {
                 key: value
-                for key, value in coordinator.cook_history[-1].items()
+                for key, value in read_cook_record(coordinator.cook_history[-1]).items()
                 if key != "curve"
             }
             | {"curve_points": len(coordinator.cook_history[-1].get("curve", []))},

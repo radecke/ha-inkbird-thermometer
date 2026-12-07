@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from decimal import ROUND_HALF_UP, Decimal
 import json
 import os
 from pathlib import Path
@@ -94,28 +93,33 @@ def _temp_frame(celsius: float) -> bytes:
 
 
 def test_preset_table_integrity() -> None:
+    """The table the card gets: the integration's list (ADR 0077)."""
     table = presets.as_dict()
     foods = table["foods"]
-    assert len(foods) == 27
-    assert [f["index"] for f in foods] == list(range(27))
-    assert len(set(presets.FOOD_KEYS)) == 27
-    assert foods[26]["name"] == "Eigene" and foods[26]["doneness"] == []
-    assert foods[23]["name"] == "Frischer Schinken"
+    assert len(foods) == 58  # 57 foods + custom
+    assert len({f["key"] for f in foods}) == 58
+    assert [c["key"] for c in table["categories"]][-1] == "custom"
     assert [d["name"] for d in table["doneness"]] == [
-        "Fast roh",
-        "Blutig (rare)",
-        "Rosa (medium rare)",
-        "Zart rosa (medium)",
-        "Fast durch (medium well)",
-        "Durch",
+        "rare",
+        "medium rare",
+        "medium",
+        "well done",
     ]
-    for food in foods[:26]:
-        # Every food has the app's default (well done, index 5).
-        assert food["default_doneness"] == 5
-        assert food["doneness"][-1]["index"] == 5
-        for entry in food["doneness"]:
-            exact = (Decimal(entry["fahrenheit"]) - 32) / Decimal("1.8")
-            assert entry["celsius"] == int(exact.quantize(0, ROUND_HALF_UP))
+    assert [d["name_en"] for d in table["doneness"]] == [
+        "rare",
+        "medium rare",
+        "medium",
+        "well done",
+    ]
+    by_key = {f["key"]: f for f in foods}
+    assert by_key["custom"]["name"] == "Eigene" and by_key["custom"]["levels"] == []
+    assert "steak" not in by_key and "ribs" not in by_key
+    assert [f["key"] for f in table["legacy_foods"]] == ["ribs", "shellfish"]
+    assert table["custom"] == "custom"
+    assert table["carryover"] == {"small": 3, "roast": 7, "bird": 6}
+    for entry in by_key["beef_steak"]["levels"]:
+        # The whole deg F the device gets; never more than half a deg F away.
+        assert abs((entry["fahrenheit"] - 32) / 1.8 - entry["celsius"]) <= 0.28
     assert presets.f_to_c(195) == 91
     assert presets.f_to_c(130) == 54
     assert presets.f_to_c(150) == 66
@@ -133,20 +137,22 @@ def test_preset_table_matches_app_source() -> None:
     )
     rows = [r for r in rows if r[0].isdigit()]
     assert len(rows) == 27
-    by_index = {f["index"]: f for f in presets.as_dict()["foods"]}
     for index, name, temps in rows:
-        food = by_index[int(index)]
-        assert food["name"] == name.strip()
+        # The app's table (legacy, read-only): what a device can report.
+        assert presets._LEGACY_FOODS[int(index)][1] == name.strip()
         expected = re.findall(r"(\d+) \((\d+)\)", temps)
         if "6-Stufen" in temps:
             expected = six
-        got = [(str(d["fahrenheit"]), str(d["celsius"])) for d in food["doneness"]]
+        got = [
+            (str(fahrenheit), str(presets.f_to_c(fahrenheit)))
+            for _, fahrenheit in sorted(presets.doneness_choices(int(index)).items())
+        ]
         assert got == [(f, c) for f, c in expected], name
 
 
 def test_preset_lookup() -> None:
-    assert presets.lookup(8, 2).fahrenheit == 130  # steak medium rare
-    assert presets.lookup(8, 2).f100 == 13000
+    assert presets.lookup(1, 2).fahrenheit == 130  # steak medium rare
+    assert presets.lookup(1, 2).f100 == 13000
     assert presets.lookup(2, None).fahrenheit == 165  # chicken default
     assert presets.lookup(2, 3) is None  # chicken has no medium
     assert presets.lookup(5, 0) is None  # pork has no blue rare
@@ -242,7 +248,7 @@ def test_eta_noisy_rise() -> None:
 
 
 def test_session_dict_roundtrip() -> None:
-    s = _session(food_index=8, doneness_index=2, pre_alarm=5)
+    s = _session(food_index=1, doneness_index=2, pre_alarm=5)
     assert CookSession.from_dict(s.as_dict()) == s
     assert CookSession.from_dict({"started": "x", "mode": 16}) is None
     assert CookSession.from_dict({}) is None
@@ -262,13 +268,13 @@ async def test_preset_start_sends_exact_fahrenheit_and_starts_session(
     for entity_id in (FOOD, DONENESS, START, PROGRESS, FINISH):
         assert _state(hass, entity_id) == STATE_UNKNOWN
 
-    # The card's payload: steak (8), medium rare (2) = 130 deg F / 54 deg C.
+    # The card's payload: beef (1), medium rare (2) = 130 deg F / 54 deg C.
     await hass.services.async_call(
         DOMAIN,
         "start_cook",
         {
             **target,
-            "food_index": 8,
+            "food_index": 1,
             "doneness": 2,
             "target": 54,
             "mode": "target",
@@ -276,16 +282,17 @@ async def test_preset_start_sends_exact_fahrenheit_and_starts_session(
         },
         blocking=True,
     )
-    # 13000 = 0x32c8, doneness 03, food byte 09.
-    assert device.written[-1] == bytes.fromhex("09010110c832e02e03090423010000")
+    # 13000 = 0x32c8, doneness 03, food byte 02 (beef).
+    assert device.written[-1] == bytes.fromhex("09010110c832e02e03020423010000")
     await hass.async_block_till_done()
-    assert _state(hass, FOOD) == "steak"
+    # The app's beef is the list's beef steak (the doneness stays readable).
+    assert _state(hass, FOOD) == "beef_steak"
     assert _state(hass, DONENESS) == "medium_rare"
     assert dt_util.parse_datetime(_state(hass, START)) == T0
     assert _state(hass, PROGRESS) == "0.0"
     assert coord.session.target == 54.4  # 130 deg F
     stored = hass_storage[session_storage_key(entry.entry_id)]["data"]["session"]
-    assert stored["food_index"] == 8 and stored["start_temperature"] == 20.0
+    assert stored["food_index"] == 1 and stored["start_temperature"] == 20.0
 
     # Brisket 195 deg F shows as 91 deg C; 91 deg C would go back as 196.
     await hass.services.async_call(
@@ -295,7 +302,7 @@ async def test_preset_start_sends_exact_fahrenheit_and_starts_session(
         blocking=True,
     )
     assert device.written[-1][3:6] == bytes.fromhex("102c4c")  # 19500
-    assert _state(hass, FOOD) == "beef_brisket"
+    assert _state(hass, FOOD) == "brisket"
     assert _state(hass, DONENESS) == STATE_UNKNOWN  # no doneness choice
 
     # Without a target the preset fills it in (food default: well done).
@@ -408,13 +415,13 @@ async def test_session_survives_disconnect_ends_without_target(
     await hass.services.async_call(
         DOMAIN,
         "start_cook",
-        {"device_id": _device_id(hass, entry), "food_index": 8, "doneness": 3},
+        {"device_id": _device_id(hass, entry), "food_index": 1, "doneness": 3},
         blocking=True,
     )
     coord._async_handle_disconnect(client)
     await hass.async_block_till_done()
     assert coord.session is not None
-    assert _state(hass, FOOD) == "steak"  # session sensors stay available
+    assert _state(hass, FOOD) == "beef_steak"  # session sensors stay available
     assert _state(hass, DONENESS) == "medium"
     assert _state(hass, PROGRESS) == STATE_UNAVAILABLE
     assert _state(hass, FINISH) == STATE_UNAVAILABLE
@@ -437,7 +444,7 @@ async def test_session_survives_disconnect_ends_without_target(
 async def test_session_restored_after_restart(
     hass: HomeAssistant, entry: MockConfigEntry, no_ble, hass_storage
 ) -> None:
-    stored = _session(food_index=8, doneness_index=4, target=65.6, pre_alarm=5)
+    stored = _session(food_index=1, doneness_index=4, target=65.6, pre_alarm=5)
     hass_storage[session_storage_key(entry.entry_id)] = {
         "version": 1,
         "minor_version": 1,
@@ -446,7 +453,7 @@ async def test_session_restored_after_restart(
     }
     coord = await _setup(hass, entry)
     assert coord.session == stored
-    assert _state(hass, FOOD) == "steak"
+    assert _state(hass, FOOD) == "beef_steak"
     assert _state(hass, DONENESS) == "medium_well"
     assert dt_util.parse_datetime(_state(hass, START)) == T0
     assert _state(hass, PROGRESS) == STATE_UNAVAILABLE  # not connected yet
@@ -462,10 +469,15 @@ async def test_websocket_commands(
     await ws.send_json({"id": 1, "type": f"{DOMAIN}/presets"})
     msg = await ws.receive_json()
     assert msg["success"]
-    foods = msg["result"]["foods"]
-    assert foods[8]["name"] == "Rindersteak"
-    assert foods[8]["doneness"][2] == {"index": 2, "fahrenheit": 130, "celsius": 54}
-    assert msg["result"]["custom_index"] == 26
+    by_key = {f["key"]: f for f in msg["result"]["foods"]}
+    assert by_key["beef_steak"]["name"].startswith("Rindersteak")
+    assert by_key["beef_steak"]["short"] == "Rindersteak"
+    assert by_key["beef_steak"]["levels"][2] == {
+        "key": "medium",
+        "celsius": 55,
+        "fahrenheit": 131,
+    }
+    assert msg["result"]["custom"] == "custom"
 
     await ws.send_json(
         {"id": 2, "type": f"{DOMAIN}/session", "device_id": _device_id(hass, entry)}

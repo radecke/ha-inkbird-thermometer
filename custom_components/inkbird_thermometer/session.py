@@ -17,7 +17,13 @@ from typing import Any, NamedTuple
 
 from homeassistant.util import dt as dt_util
 
-from .presets import DONENESS_KEYS, FOOD_KEYS
+from .presets import (
+    DONENESS_KEYS,
+    food_key_from_index,
+    has_doneness_choice,
+    migrate_food_key,
+    normalize_food_index,
+)
 from .protocol import MODE_HIGH, MODE_LOW, MODE_RANGE
 
 # ETA: least-squares line over the readings of the last ETA_WINDOW seconds.
@@ -79,6 +85,11 @@ ETA_MAX_REMAINING = 86400.0
 # and method) for up to this many seconds while no new one can be
 # computed; only then the state goes back to estimating.
 ETA_HOLD = 1800.0
+# The finish shown is the median of the raw estimates (one per minute, the
+# first valid one of each wall-clock minute) of the last ETA_SMOOTH_MINUTES
+# minutes (the raw estimate is Newton on a 5-minute slope: finish ~ 1/slope,
+# it wandered by hours with every plateau of the slope).
+ETA_SMOOTH_MINUTES = 10
 # After a drop of more than ETA_PULL_DROP in the readings (probe pulled or
 # re-seated) the rate ignores the readings up to the drop's lowest point
 # plus this many seconds (rebound) and needs a full ETA_WINDOW after that.
@@ -191,13 +202,8 @@ REASON_LATE = "late"  # A above it, the time too uncertain
 CURVE_FIT_GRID = 48
 CURVE_FIT_STEPS = 40
 
-# Newton's law of heating (oven temperature known) once the rise slows
-# down: the 5-minute rate of the curve (NEWTON_RATE_WINDOW) below this
-# fraction of the cook's peak rate on NEWTON_INFLECTION_MINUTES
-# consecutive curve points; chosen once, kept (see newton_inflection).
-NEWTON_INFLECTION_FRACTION = 0.9
-NEWTON_RATE_WINDOW = 300.0
-NEWTON_INFLECTION_MINUTES = 3
+# Newton's law of heating (oven temperature known) is the estimate from the
+# rise on (see estimate).
 
 # Per-minute curve of the whole cook: (seconds since the start, mean deg C).
 CURVE_INTERVAL = 60
@@ -209,17 +215,25 @@ CURVE_MAX_POINTS = 1440  # 24 h; older points are dropped beyond that
 # it changes at most once a minute (every change is a state write).
 FORECAST_SEGMENTS = 12
 
-# Stall (evaporative cooling plateau of large cuts), by food preset key.
+# Stall (evaporative cooling plateau of large cuts), by food key. The first
+# eight are the app's large foods under their new keys (brisket, pork
+# shoulder, BBQ ribs, roast, ribs, fresh ham, turkey, custom); the rest are the
+# long-cooked roasts of the list that the app only knew as "roast" or custom.
 LARGE_FOODS = frozenset(
     {
-        "beef_brisket",
-        "pork_shoulder",
-        "bbq_ribs",
-        "roast",
+        "brisket",
+        "pulled_pork",
+        "spareribs",
+        "roast_beef",
         "ribs",
         "fresh_ham",
-        "turkey",
+        "turkey_whole",
         "custom",
+        "pulled_beef",
+        "beef_pot_roast",
+        "pork_roast",
+        "crackling_roast",
+        "pork_belly",
     }
 )
 # Rates for the stall: least-squares slope over this many seconds of the
@@ -228,25 +242,45 @@ LARGE_FOODS = frozenset(
 STALL_RATE_WINDOW = 600.0
 STALL_RATE_MIN_SPAN = STALL_RATE_WINDOW - CURVE_INTERVAL
 STALL_TEMP_MIN = 60.0
-STALL_TEMP_MAX = 80.0
+STALL_TEMP_MAX = 85.0
 # The goal must be at least this far above the temperature (keeps
 # sous-vide and other cooks close to their goal out).
-STALL_MIN_GOAL_GAP = 10.0
+STALL_MIN_GOAL_GAP = 5.0
 # The cook must have risen at least this fast (deg C per minute) before.
 STALL_MIN_PEAK_RATE = 0.1
 # Enter below this fraction of the peak rate.
 STALL_ENTER_FRACTION = 1 / 3
 # Plateau: the current rate must also be below this (deg C per minute) ...
 STALL_PLATEAU_RATE = 0.05
-# ... and at or above this; below it the probe falls (pulled, resting).
+# ... and at or above this to enter; below it the probe falls (pulled,
+# resting).
 STALL_MIN_RATE = -0.01
+# While the stall is being confirmed (it entered), a short slight dip of the
+# plateau is no reason to start over: the pork shoulder's 10-minute rate
+# was down to -0.055 for 5 minutes. Entering stays as strict as before (a
+# window in a slow fall never enters, see the cooling probe).
+STALL_CONFIRM_MIN_RATE = -0.07
+# ... but only as a dip: a minute below STALL_MIN_RATE counts only at
+# STALL_DIP_RATE or lower (a slow cooling hovers between the two, noise
+# included, and is no dip) or right after such a minute (leaving the dip).
+STALL_DIP_RATE = -0.025
+# ... and at most this many such minutes per confirmation (a longer one is a
+# slow cooling): the count then starts over.
+STALL_TOLERATED_MAX = 8
+# ... and after a dip the stall starts only at this rate or higher ...
+STALL_RECOVERED_RATE = 0.0
+# ... and only when the last STALL_RECOVERY_WINDOW seconds of the curve
+# are flat too (at most this rate, deg C per minute): a fall that turns into
+# a steady re-rise passes the plateau band on its way up and is no plateau.
+STALL_RECOVERY_MAX_RATE = 0.04
+STALL_RECOVERY_WINDOW = 240.0
 # ... and the newest point within this many deg C of the maximum (a cooling
 # probe is no stall). The maximum counts from the last drop of more than
 # STALL_MAX_DROP (probe re-seated) or from the rise, whichever is later.
 STALL_MAX_GAP = 1.0
 # The condition must hold on this many consecutive curve points (minutes)
 # before the stall shows and its event fires.
-STALL_CONFIRM = 20
+STALL_CONFIRM = 10
 # Leave the stall at a rate of at least this (deg C per minute) ...
 STALL_EXIT_RATE = 0.1
 # ... or more than this many deg C below the maximum (as STALL_MAX_GAP).
@@ -286,6 +320,11 @@ class CookSession:
     start_temperature: float | None = None
     food_index: int | None = None
     doneness_index: int | None = None
+    # Food and doneness of the integration's list (start_cook with ``food``):
+    # the device only gets custom (food_index 26). None: read from the
+    # device's food_index / doneness_index (session_food, session_doneness).
+    food_key: str | None = None
+    doneness_key: str | None = None
     # Pre-alarm in deg C (0 = off), None if unknown.
     pre_alarm: int | None = None
     # Oven (chamber) temperature in deg C given by the user, None if unknown.
@@ -315,8 +354,10 @@ class CookSession:
                 target=_opt_float(data.get("target")),
                 low=_opt_float(data.get("low")),
                 start_temperature=_opt_float(data.get("start_temperature")),
-                food_index=_opt_int(data.get("food_index")),
+                food_index=normalize_food_index(_opt_int(data.get("food_index"))),
                 doneness_index=_opt_int(data.get("doneness_index")),
+                food_key=_opt_str(data.get("food_key")),
+                doneness_key=_opt_str(data.get("doneness_key")),
                 pre_alarm=_opt_int(data.get("pre_alarm")),
                 oven_temperature=_opt_float(data.get("oven_temperature")),
                 reached_at=_opt_datetime(data.get("reached_at")),
@@ -335,6 +376,36 @@ def _opt_float(value: Any) -> float | None:
 
 def _opt_int(value: Any) -> int | None:
     return None if value is None else int(value)
+
+
+def _opt_str(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def session_food(session: CookSession) -> str | None:
+    """Food key of the session: the integration's own pick, else the key of
+    the new list for the app's food the device reported (the old index maps
+    to its successor; ribs and shellfish keep their old key)."""
+    if session.food_key is not None and (key := migrate_food_key(session.food_key)):
+        return key
+    return food_key_from_index(session.food_index)
+
+
+def session_doneness(session: CookSession) -> str | None:
+    """Doneness key of the session. Own pick: the stored level. Device
+    report: the app's doneness, only for foods where the app has a choice
+    (blue rare and medium well stay readable)."""
+    if session.food_key is not None:
+        return session.doneness_key if session.doneness_key in DONENESS_KEYS else None
+    index = session.food_index
+    if (
+        index is None
+        or session.doneness_index is None
+        or not 0 <= session.doneness_index < len(DONENESS_KEYS)
+        or not has_doneness_choice(index)
+    ):
+        return None
+    return DONENESS_KEYS[session.doneness_index]
 
 
 def _opt_datetime(value: Any) -> datetime | None:
@@ -739,11 +810,8 @@ def peak_rate(
 
 
 def is_large_food(session: CookSession) -> bool:
-    """True for foods that can stall (LARGE_FOODS, by preset key)."""
-    index = session.food_index
-    if index is None or not 0 <= index < len(FOOD_KEYS):
-        return False
-    return FOOD_KEYS[index] in LARGE_FOODS
+    """True for foods that can stall (LARGE_FOODS, by food key)."""
+    return session_food(session) in LARGE_FOODS
 
 
 def _has_drop(curve: Sequence[tuple[float, float]]) -> bool:
@@ -781,7 +849,10 @@ def _newton_rate(
 
 
 def stall_condition(
-    session: CookSession, curve: Sequence[tuple[float, float]], peak: Peak | None
+    session: CookSession,
+    curve: Sequence[tuple[float, float]],
+    peak: Peak | None,
+    confirming: bool = False,
 ) -> bool:
     """True when the newest curve point looks like a stall.
 
@@ -790,7 +861,8 @@ def stall_condition(
     maximum (reference_max); a peak rate of at least STALL_MIN_PEAK_RATE
     deg C/min; a current 10-minute rate below STALL_ENTER_FRACTION of the
     peak, below STALL_PLATEAU_RATE and at or above STALL_MIN_RATE deg
-    C/min; with an oven temperature also below STALL_NEWTON_FRACTION of
+    C/min (``confirming``, an earlier point met the condition:
+    STALL_CONFIRM_MIN_RATE); with an oven temperature also below STALL_NEWTON_FRACTION of
     the Newton rate (_newton_rate); no drop of more than STALL_MAX_DROP in
     the window.
     """
@@ -812,7 +884,7 @@ def stall_condition(
     if not (
         current < STALL_ENTER_FRACTION * peak.rate
         and current * 60 < STALL_PLATEAU_RATE
-        and current * 60 >= STALL_MIN_RATE
+        and current * 60 >= (STALL_CONFIRM_MIN_RATE if confirming else STALL_MIN_RATE)
     ):
         return False
     expected = _newton_rate(session, temperature, peak)
@@ -856,10 +928,14 @@ def stall_exits(
 
 class StallState(NamedTuple):
     """Stall flag and, while not stalled, how many consecutive curve points
-    met stall_condition (confirmation)."""
+    met stall_condition (confirmation). ``tolerated`` (dip minutes among
+    them) and ``deep`` (the last point was a dip minute at STALL_DIP_RATE or
+    lower) are stored with the count (a restart does not end the dip)."""
 
     stalled: bool = False
     count: int = 0
+    tolerated: int = 0
+    deep: bool = False
 
     @property
     def pending(self) -> bool:
@@ -877,53 +953,57 @@ def update_stall(
 
     Stalled: stays until stall_exits. Otherwise counts the consecutive
     curve points that meet stall_condition (``peak``: of the curve up to
-    this point); the stall starts on the STALL_CONFIRM-th.
+    this point). A point that meets only the tolerant condition (a dip, see
+    STALL_CONFIRM_MIN_RATE) keeps the count, but only as a clear dip
+    (STALL_DIP_RATE), as the one point before a dip or right after one, and
+    at most STALL_TOLERATED_MAX times: a slow cooling, with or without
+    noise, never stays a plateau. The stall starts on the STALL_CONFIRM-th
+    point that also meets the strict entry condition; after a dip also at
+    STALL_RECOVERED_RATE and with a flat last STALL_RECOVERY_WINDOW (one
+    point later at the latest, else the count starts over).
     """
     if session is None or not curve:
         return StallState()
     if state.stalled:
         return StallState() if stall_exits(session, curve, peak) else state
-    if not stall_condition(session, curve, peak):
+    if not stall_condition(session, curve, peak, confirming=state.count > 0):
         return StallState()
     count = state.count + 1
-    if count >= STALL_CONFIRM:
-        return StallState(stalled=True)
-    return StallState(count=count)
-
-
-def newton_inflection(
-    curve: Sequence[tuple[float, float]],
-    start_temperature: float | None,
-    peak: Peak | None,
-    first: int | None = None,
-) -> bool:
-    """True when the cook is past the inflection point (Newton model).
-
-    The 5-minute slope (NEWTON_RATE_WINDOW) of the curve, ending at each of
-    the last NEWTON_INFLECTION_MINUTES points, is below
-    NEWTON_INFLECTION_FRACTION of the peak rate. Windows that start before
-    the rise or touch a drop of more than STALL_MAX_DROP and its rebound
-    (STALL_RATE_WINDOW) do not count. ``first``: as in peak_rate.
-    """
-    if first is None:
-        first = rise_index(curve, start_temperature)
-    if peak is None or first is None:
-        return False
-    part = curve[first:]
-    if len(part) < NEWTON_INFLECTION_MINUTES:
-        return False
-    blocks = _drop_blocks(part)
-    for back in range(NEWTON_INFLECTION_MINUTES):
-        window = part[: len(part) - back]
-        t_end = window[-1][0]
-        if t_end - NEWTON_RATE_WINDOW < part[0][0] or _touches_block(
-            t_end - NEWTON_RATE_WINDOW, t_end, blocks
+    if stall_condition(session, curve, peak):
+        if count < STALL_CONFIRM:
+            return StallState(count=count, tolerated=state.tolerated)
+        rate = curve_rate(curve)
+        recent = _slope(
+            curve, STALL_RECOVERY_WINDOW, STALL_RECOVERY_WINDOW - CURVE_INTERVAL
+        )
+        if state.tolerated == 0 or (
+            rate is not None
+            and rate * 60 >= STALL_RECOVERED_RATE
+            and recent is not None
+            and recent * 60 <= STALL_RECOVERY_MAX_RATE
         ):
-            return False
-        rate = _slope(window, NEWTON_RATE_WINDOW, NEWTON_RATE_WINDOW - CURVE_INTERVAL)
-        if rate is None or rate >= NEWTON_INFLECTION_FRACTION * peak.rate:
-            return False
-    return True
+            return StallState(stalled=True)
+        # After a dip the rate must be back at the plateau (not still on the
+        # way up from a fall): the tenth minute is waited out once, a second
+        # one starts over (a confirmation is pending at most STALL_CONFIRM
+        # minutes before the stall starts).
+        if state.count >= STALL_CONFIRM:
+            return StallState()
+        return StallState(count=count, tolerated=state.tolerated)
+    # Only the tolerant condition: a dip minute (the tenth minute is none).
+    rate = curve_rate(curve)
+    deep = rate is not None and rate * 60 <= STALL_DIP_RATE
+    tolerated = state.tolerated + 1
+    # The minute on the way into a dip (between the strict and the dip rate)
+    # is tolerated once, provisionally: the next minute must be a dip minute.
+    on_the_way_in = state.tolerated == 0 and not state.deep
+    if (
+        not (deep or state.deep or on_the_way_in)
+        or tolerated > STALL_TOLERATED_MAX
+        or count >= STALL_CONFIRM
+    ):
+        return StallState()
+    return StallState(count=count, tolerated=tolerated, deep=deep)
 
 
 def _log_line(
@@ -1130,7 +1210,6 @@ def eta_state(
     readings: Sequence[tuple[float, float]],
     *,
     stalled: bool = False,
-    newton: bool = False,
     stale: bool = False,
     risen: bool | None = None,
     pending: bool = False,
@@ -1157,12 +1236,11 @@ def eta_state(
       (rise_rate: too few readings, or a drop being settled); a rate of 0
       or less; or a result that is not finite or more than
       ETA_MAX_REMAINING away;
-    - ``estimate``: a finish time with method ``newton`` (``newton``: past
-      the inflection, see newton_inflection, with the oven temperature
-      above the goal), ``curve`` (``model``: the fitted asymptote and time
+    - ``estimate``: a finish time with method ``newton`` (the oven
+      temperature above the goal: from the rise on, no wait for the
+      inflection), ``curve`` (``model``: the fitted asymptote and time
       constant of curve_model, no oven temperature; at least the straight
-      line's time) or ``line`` (straight line at
-      the current rate).
+      line's time) or ``line`` (straight line at the current rate).
 
     The finish counts from the newest reading (not the fitted line, which
     lags by half the window) and is rounded to the full minute so the
@@ -1192,7 +1270,7 @@ def eta_state(
     if rate is None or rate <= 0:
         return ETA_ESTIMATING, None, None
     oven = session.oven_temperature
-    if newton and oven is not None and oven > end:
+    if oven is not None and oven > end:
         method = METHOD_NEWTON
         remaining = newton_remaining(v_last, end, oven, rate)
     else:
@@ -1419,8 +1497,6 @@ def history_record(
     """
     if len(curve) < HISTORY_MIN_POINTS:
         return None
-    food = session.food_index
-    doneness = session.doneness_index
     end = goal(session)
     highest = max(
         [v for _, v in curve]
@@ -1436,12 +1512,8 @@ def history_record(
         "time_to_goal_s": None
         if reached is None
         else round((reached - session.started).total_seconds()),
-        "food": FOOD_KEYS[food]
-        if food is not None and 0 <= food < len(FOOD_KEYS)
-        else None,
-        "doneness": DONENESS_KEYS[doneness]
-        if doneness is not None and 0 <= doneness < len(DONENESS_KEYS)
-        else None,
+        "food": session_food(session),
+        "doneness": session_doneness(session),
         "mode": session.mode,
         "target": session.target,
         "low": session.low,
@@ -1478,12 +1550,10 @@ class ReadingResult(NamedTuple):
     # The stall flag changed / the stall was entered for the first time.
     stall_changed: bool = False
     stall_event: bool = False
-    # The Newton model was chosen with this reading.
-    newton_latched: bool = False
 
 
 class CookTracker:
-    """Readings, curve, rise, stall, Newton latch and held ETA of one cook.
+    """Readings, curve, rise, stall and held ETA of one cook.
 
     No Home Assistant objects: the coordinator feeds it readings and
     stores ``as_store()``; tests and simulations drive it the same way.
@@ -1500,7 +1570,6 @@ class CookTracker:
         self.peak: Peak | None = None
         self.stall = StallState()
         self.stall_seen = False
-        self.newton_latched = False
         self.rise_reached = False
         # Reading time of the rise (RISE_READINGS in a row at or above the
         # threshold), None before or when only known from the curve.
@@ -1538,6 +1607,19 @@ class CookTracker:
         self.held: HeldEta | None = None
         # Recent estimates (the last ETA_WINDOW s), see add_reading.
         self._held_log: deque[HeldEta] = deque()
+        # Raw estimates for the median (minute number, finish unix s, time
+        # of the reading), at most one per minute, see smoothed_finish.
+        self._smooth: deque[tuple[int, float, float]] = deque()
+        self._smooth_method: str | None = None
+        # The smoothed finish before a plateau (``finish_at_least``): the
+        # earliest the cook can end while the core temperature stands still.
+        self.at_least: datetime | None = None
+        # The estimate held when the plateau candidate began (the one before
+        # any dip estimate); ``_bound_on`` tells that one was taken.
+        self._bound: HeldEta | None = None
+        self._bound_on = False
+        # Raw finish of the estimate shown (``raw_finish``), None without.
+        self.raw_finish: datetime | None = None
         self.last_reading: tuple[float, float] | None = None
 
     @property
@@ -1549,6 +1631,59 @@ class CookTracker:
         """Forget everything (new cook or none)."""
         self.__init__()  # type: ignore[misc]
 
+    def goal_changed(self, session: CookSession) -> None:
+        """The goal or the oven temperature changed: estimates, median and
+        the plateau's lower bound were for the old one; the curve model's
+        guards depend on the goal: refit at once, not a minute later."""
+        self.held = None
+        self._held_log.clear()
+        self._smooth.clear()
+        self._smooth_method = None
+        self.at_least = None
+        self._bound, self._bound_on = None, False
+        self.raw_finish = None
+        self._shown = None
+        self.refit(session)
+
+    def smoothed_finish(
+        self, now: float, raw: datetime | None = None
+    ) -> datetime | None:
+        """Median of the raw finishes of the last ETA_SMOOTH_MINUTES minutes
+        (``now`` included), rounded to the full minute and never at or
+        before ``now``. ``raw`` (the live estimate) counts as the entry of
+        the current minute when that has none yet; None without any."""
+        minute = int(now // 60)
+        values = [
+            f for m, f, _ in self._smooth if minute - ETA_SMOOTH_MINUTES < m <= minute
+        ]
+        if raw is not None and not any(m == minute for m, _, _ in self._smooth):
+            values.append(raw.timestamp())
+        if not values:
+            return None
+        finish = round(statistics.median(values) / 60) * 60
+        if finish <= now:
+            finish = (int(now // 60) + 1) * 60  # never at or before now
+        return dt_util.utc_from_timestamp(finish)
+
+    def _remember_raw(self, stamp: float, raw: datetime, method: str) -> None:
+        """The first valid raw estimate of each wall-clock minute enters the
+        median (a later one of the same minute does not). A change of the
+        method (line -> newton -> curve) starts the median anew: the earlier
+        estimates were made by another model (water test: the curve model's
+        time was exact from its first minute, the median would have carried
+        the line's early estimates for ten more)."""
+        minute = int(stamp // 60)
+        if self._smooth_method != method:
+            self._smooth.clear()
+            self._smooth_method = method
+        while self._smooth and self._smooth[-1][0] > minute:
+            self._smooth.pop()  # the clock stepped back: drop "future" entries
+        if self._smooth and self._smooth[-1][0] >= minute:
+            return
+        self._smooth.append((minute, raw.timestamp(), stamp))
+        while len(self._smooth) > ETA_SMOOTH_MINUTES:
+            self._smooth.popleft()
+
     def restore(self, session: CookSession, stored: dict[str, Any]) -> None:
         """State of a stored session (``as_store`` keys)."""
         start = session.start_temperature
@@ -1559,9 +1694,23 @@ class CookTracker:
         except (TypeError, ValueError):
             count = 0
         stalled = bool(stored.get("stalled", False))
-        self.stall = StallState(stalled, 0 if stalled else count)
+        # Added in 0.6.0b3: older stores have neither (a restart in a dip then
+        # starts the confirmation over, as before).
+        try:
+            tolerated = max(0, int(stored.get("stall_tolerated", 0)))
+        except (TypeError, ValueError):
+            tolerated = 0
+        deep = stored.get("stall_deep") is True
+        self.stall = (
+            StallState(stalled=True)
+            if stalled
+            else StallState(
+                count=count,
+                tolerated=min(tolerated, STALL_TOLERATED_MAX),
+                deep=deep and count > 0,
+            )
+        )
         self.stall_seen = bool(stored.get("stall_seen", stalled))
-        self.newton_latched = bool(stored.get("newton", False))
         try:
             self.rise_at = float(stored["rise_at"])
         except (KeyError, TypeError, ValueError):
@@ -1608,7 +1757,35 @@ class CookTracker:
             self._model_passes = CURVE_FIT_ENTER - 1
             self._refit(session)
         self.held = HeldEta.from_dict(stored.get("held_eta"))
+        # A held estimate from before Newton (0.5.1b1: the line) would show
+        # until the first new estimate; with an oven temperature above the
+        # goal: estimating until Newton has data.
+        oven, end = session.oven_temperature, goal(session)
+        if (
+            self.held is not None
+            and self.held.method != METHOD_NEWTON
+            and oven is not None
+            and end is not None
+            and oven > end
+        ):
+            self.held = None
         self.last_reading = _reading_from_data(stored.get("last_reading"))
+        # Added in 0.6.0b3: older stores have neither (empty median, no
+        # lower bound); unusable entries are skipped.
+        entries = stored.get("eta_smooth")
+        for entry in entries if isinstance(entries, list) else []:
+            if isinstance(entry, (list, tuple)) and len(entry) == 3:
+                try:
+                    minute, finish, at = int(entry[0]), float(entry[1]), float(entry[2])
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(finish) and math.isfinite(at):
+                    self._smooth.append((minute, finish, at))
+        method = stored.get("eta_smooth_method")
+        self._smooth_method = method if method in METHODS else None
+        if self._smooth_method is None:
+            self._smooth.clear()
+        self.at_least = _opt_datetime(stored.get("finish_at_least"))
 
     def as_store(self) -> dict[str, Any]:
         """Store content besides the session."""
@@ -1616,6 +1793,8 @@ class CookTracker:
             "curve": [[offset, celsius] for offset, celsius in self.curve],
             "stalled": self.stall.stalled,
             "stall_count": self.stall.count,
+            "stall_tolerated": self.stall.tolerated,
+            "stall_deep": self.stall.deep,
             "stall_seen": self.stall_seen,
             "stall_exit": self.stall_exit,
             # The curve model's state: no flicker after a restart.
@@ -1623,7 +1802,6 @@ class CookTracker:
             "unreachable": self.unreachable,
             "spreads": list(self._spreads),
             "pulls": [list(p) for p in self.pulls],
-            "newton": self.newton_latched,
             "rate_from": self.rate_from,
             "rise_at": self.rise_at,
             # Only while the settling is pending (a few minutes).
@@ -1631,6 +1809,11 @@ class CookTracker:
             if self.rate_from is not None
             else [[o, v] for o, v in sorted(self._means.items())[-SETTLE_KEEP:]],
             "held_eta": None if self.held is None else self.held.as_dict(),
+            "eta_smooth": [list(entry) for entry in self._smooth],
+            "eta_smooth_method": self._smooth_method,
+            "finish_at_least": None
+            if self.at_least is None
+            else self.at_least.isoformat(),
             "last_reading": None
             if self.last_reading is None
             else list(self.last_reading),
@@ -1669,8 +1852,17 @@ class CookTracker:
             self._rise_on_reading(session, stamp, celsius)
         # Remember the newest valid estimate (held while none can be made).
         state = self._state(session, stamp, station=False)
+        if state is not None and state[0] == ETA_DONE:
+            # Done: the next cook of this tracker starts a new median.
+            self._smooth.clear()
+            self._smooth_method = None
+            self.at_least = None
+            self._bound, self._bound_on = None, False
         if state is not None and state[0] == ETA_ESTIMATE and state[1] is not None:
-            self.held = HeldEta(state[1], state[2] or METHOD_LINE, stamp)
+            # What is held (and shown) is the smoothed finish, not the raw one.
+            self._remember_raw(stamp, state[1], state[2] or METHOD_LINE)
+            finish = self.smoothed_finish(stamp, state[1]) or state[1]
+            self.held = HeldEta(finish, state[2] or METHOD_LINE, stamp)
             self._held_log.append(self.held)
         while self._held_log and self._held_log[0].at < stamp - ETA_WINDOW:
             self._held_log.popleft()
@@ -1703,13 +1895,15 @@ class CookTracker:
         log = self._held_log
         while log and log[-1].at > drop[0]:
             log.pop()
+        while self._smooth and self._smooth[-1][2] > drop[0]:
+            self._smooth.pop()
         self.held = log[-1] if log else None
 
     def _add_to_curve(
         self, session: CookSession, offset: float, changes: dict[str, Any]
     ) -> ReadingResult:
         """Average the readings per minute; a completed minute is a point
-        (rise, peak, stall and Newton latch are updated with it)."""
+        (rise, peak and stall are updated with it)."""
         if offset < 0:
             return ReadingResult(changes)
         celsius = self.readings[-1][1]
@@ -1739,25 +1933,30 @@ class CookTracker:
         # The event fires once per cook; a later stall only shows as state.
         event = self.stall.stalled and not old.stalled and not self.stall_seen
         self.stall_seen = self.stall_seen or self.stall.stalled
+        # The estimate before the candidate began is the bound: estimates of
+        # a dip (a confirmation that started over) are far too late and must
+        # not become "not before". A rise at plateau rate or more ends the
+        # candidacy.
+        if self.stall.pending and not self._bound_on:
+            self._bound, self._bound_on = self.held, True
+        elif not self.stall.pending and not self.stall.stalled and self._bound_on:
+            rate = curve_rate(self.curve)
+            if rate is not None and rate * 60 >= STALL_PLATEAU_RATE:
+                self._bound, self._bound_on = None, False
+        if self.stall.stalled and not old.stalled:
+            # The last finish shown before the plateau: not before that.
+            bound = self._bound if self._bound_on else self.held
+            self.at_least = None if bound is None else bound.finish
         if old.stalled and not self.stall.stalled:
             self.stall_exit = self.curve[-1][0]
+            self.at_least = None
+            self._bound, self._bound_on = None, False
         self._refit(session)
-        latched = False
-        oven, end = session.oven_temperature, goal(session)
-        if (
-            not self.newton_latched
-            and oven is not None
-            and end is not None
-            and oven > end
-            and newton_inflection(self.curve, start, self.peak, self._first(session))
-        ):
-            self.newton_latched = latched = True
         return ReadingResult(
             changes,
             point=True,
             stall_changed=self.stall.stalled != old.stalled,
             stall_event=event,
-            newton_latched=latched,
         )
 
     def _rise_on_reading(
@@ -1905,7 +2104,6 @@ class CookTracker:
             session,
             self.readings,
             stalled=self.stall.stalled,
-            newton=self.newton_latched,
             stale=station or self.reading_age(now) > ETA_STALE_AFTER,
             # Risen and settled: before the settling there is no rate.
             risen=self.rate_from is not None,
@@ -1936,12 +2134,18 @@ class CookTracker:
             # Not a live estimate (a held one is shown as it is: a pull just
             # recognised replaces an estimate made from its first readings).
             self._shown = None
+            self.raw_finish = None
             return state
         key = (int(now // 60), state[2], goal(session), session.oven_temperature)
         shown = self._shown
         if shown is not None and shown[0] == key:
+            self.raw_finish = shown[2]
             return shown[1]
-        self._shown = (key, state)
+        raw = state[1]
+        smoothed = self.smoothed_finish(now, raw)
+        state = (ETA_ESTIMATE, smoothed or raw, state[2])
+        self._shown = (key, state, raw)
+        self.raw_finish = raw
         return state
 
     def forecast(

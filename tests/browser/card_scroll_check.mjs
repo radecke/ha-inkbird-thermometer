@@ -85,7 +85,7 @@ async function check(type, launcher) {
       entities,
       states: window._states(0),
       callWS: async (msg) => {
-        if (msg.type === "inkbird_thermometer/presets") return { foods: [{ index: 26, key: "custom", name: "Eigene", name_en: "Custom", doneness: [], default_doneness: null }], doneness: [], custom_index: 26, pre_alarm: [0, 5, 10, 20, 30] };
+        if (msg.type === "inkbird_thermometer/presets") return { categories: [{ key: "custom", name: "Eigene Temperatur", name_en: "Custom temperature" }], foods: [{ key: "custom", name: "Eigene", name_en: "Custom", short: "Eigene", short_en: "Custom", category: "custom", levels: [], default_level: null, target: null, target_fahrenheit: null, pre_alarm: 0, carryover: null }], doneness: [], custom: "custom", legacy_foods: [], carryover: {}, pre_alarm: [0, 5, 10, 20, 30], pre_alarm_max: 140 };
         if (msg.type === "inkbird_thermometer/session") return { entry_id: "e", session: { start_temperature: 20 }, custom: null };
         if (msg.type === "history/history_during_period") return { "sensor.t": history };
         return null;
@@ -126,20 +126,15 @@ async function check(type, launcher) {
     await page.waitForTimeout(120);
     results.push(await probe());
   }
-  // The oven input: typed into (190) and left, then the entity changes to
-  // 200 and 210 - the field shows the entity's value (its value property,
-  // not only the attribute, follows an in-place update).
-  // (Oven already set, 180: the part keeps its structure, updated in place.)
+  // The oven stepper: the entity changes to 190, 200 and 210 - the value shows
+  // each in place (Oven already set, 180: the block keeps its structure).
   await page.evaluate(() => {
     window._oven = "180";
     window._hass = { ...window._hass, states: window._states(30) };
     window._card.hass = window._hass;
   });
   await page.waitForTimeout(150);
-  const field = page.locator("inkbird-cook-card").locator('[data-field="oven-run"]');
-  await field.fill("190");
-  await field.press("Tab");
-  await page.waitForTimeout(150);
+  const field = page.locator("inkbird-cook-card").locator(".ostep .nval");
   const shown = [];
   for (const [i, oven] of [[31, "190"], [32, "200"], [33, "210"]]) {
     await page.evaluate(({ i, oven }) => {
@@ -148,7 +143,7 @@ async function check(type, launcher) {
       window._card.hass = window._hass;
     }, { i, oven });
     await page.waitForTimeout(150);
-    shown.push(await field.inputValue());
+    shown.push((await field.textContent()).replace(/[^0-9]/g, ""));
   }
   await browser.close();
   const ys = new Set([first.y, ...results.map((r) => r.y)]);

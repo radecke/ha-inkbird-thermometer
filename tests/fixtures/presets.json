@@ -1,0 +1,1248 @@
+{
+  "categories": [
+    {
+      "key": "rind",
+      "name": "Rind & Kalb",
+      "name_en": "Beef & Veal"
+    },
+    {
+      "key": "schwein",
+      "name": "Schwein",
+      "name_en": "Pork"
+    },
+    {
+      "key": "gefluegel",
+      "name": "Geflügel",
+      "name_en": "Poultry"
+    },
+    {
+      "key": "ente",
+      "name": "Ente & Gans",
+      "name_en": "Duck & Goose"
+    },
+    {
+      "key": "lamm",
+      "name": "Lamm",
+      "name_en": "Lamb"
+    },
+    {
+      "key": "wild",
+      "name": "Wild",
+      "name_en": "Game"
+    },
+    {
+      "key": "fisch",
+      "name": "Fisch & Meer",
+      "name_en": "Fish & Seafood"
+    },
+    {
+      "key": "hack",
+      "name": "Hack & Wurst",
+      "name_en": "Mince & Sausage"
+    },
+    {
+      "key": "custom",
+      "name": "Eigene Temperatur",
+      "name_en": "Custom temperature"
+    }
+  ],
+  "foods": [
+    {
+      "key": "beef_steak",
+      "name": "Rindersteak (Rumpsteak, Entrecôte, Filet)",
+      "name_en": "Beef steak",
+      "short": "Rindersteak",
+      "short_en": "Beef steak",
+      "category": "rind",
+      "levels": [
+        {
+          "key": "rare",
+          "celsius": 44,
+          "fahrenheit": 111
+        },
+        {
+          "key": "medium_rare",
+          "celsius": 48,
+          "fahrenheit": 118
+        },
+        {
+          "key": "medium",
+          "celsius": 55,
+          "fahrenheit": 131
+        },
+        {
+          "key": "well_done",
+          "celsius": 60,
+          "fahrenheit": 140
+        }
+      ],
+      "default_level": "medium",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "roast_beef",
+      "name": "Roastbeef",
+      "name_en": "Roast beef",
+      "short": "Roastbeef",
+      "short_en": "Roast beef",
+      "category": "rind",
+      "levels": [
+        {
+          "key": "rare",
+          "celsius": 44,
+          "fahrenheit": 111
+        },
+        {
+          "key": "medium_rare",
+          "celsius": 48,
+          "fahrenheit": 118
+        },
+        {
+          "key": "medium",
+          "celsius": 55,
+          "fahrenheit": 131
+        },
+        {
+          "key": "well_done",
+          "celsius": 60,
+          "fahrenheit": 140
+        }
+      ],
+      "default_level": "medium",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "beef_pot_roast",
+      "name": "Rinderbraten",
+      "name_en": "Beef pot roast",
+      "short": "Rinderbraten",
+      "short_en": "Beef pot roast",
+      "category": "rind",
+      "levels": [],
+      "default_level": null,
+      "target": 80,
+      "target_fahrenheit": 176,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "tafelspitz",
+      "name": "Tafelspitz",
+      "name_en": "Boiled beef (tafelspitz)",
+      "short": "Tafelspitz",
+      "short_en": "Boiled beef",
+      "category": "rind",
+      "levels": [],
+      "default_level": null,
+      "target": 80,
+      "target_fahrenheit": 176,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "brisket",
+      "name": "Rinderbrust (Brisket)",
+      "name_en": "Beef brisket",
+      "short": "Rinderbrust",
+      "short_en": "Beef brisket",
+      "category": "rind",
+      "levels": [],
+      "default_level": null,
+      "target": 85,
+      "target_fahrenheit": 185,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "pulled_beef",
+      "name": "Pulled Beef",
+      "name_en": "Pulled beef",
+      "short": "Pulled Beef",
+      "short_en": "Pulled beef",
+      "category": "rind",
+      "levels": [],
+      "default_level": null,
+      "target": 88,
+      "target_fahrenheit": 190,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "veal_steak",
+      "name": "Kalbssteak / -medaillon",
+      "name_en": "Veal steak, medallion",
+      "short": "Kalbssteak",
+      "short_en": "Veal steak",
+      "category": "rind",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 56,
+          "fahrenheit": 133
+        },
+        {
+          "key": "well_done",
+          "celsius": 60,
+          "fahrenheit": 140
+        }
+      ],
+      "default_level": "medium",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "veal_roast",
+      "name": "Kalbsbraten",
+      "name_en": "Veal roast",
+      "short": "Kalbsbraten",
+      "short_en": "Veal roast",
+      "category": "rind",
+      "levels": [],
+      "default_level": null,
+      "target": 78,
+      "target_fahrenheit": 172,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "veal_shank",
+      "name": "Kalbshaxe",
+      "name_en": "Veal shank",
+      "short": "Kalbshaxe",
+      "short_en": "Veal shank",
+      "category": "rind",
+      "levels": [],
+      "default_level": null,
+      "target": 80,
+      "target_fahrenheit": 176,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "pork_tenderloin",
+      "name": "Schweinefilet",
+      "name_en": "Pork tenderloin",
+      "short": "Schweinefilet",
+      "short_en": "Pork tenderloin",
+      "category": "schwein",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 58,
+          "fahrenheit": 136
+        },
+        {
+          "key": "well_done",
+          "celsius": 65,
+          "fahrenheit": 149
+        }
+      ],
+      "default_level": "well_done",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "pork_chop",
+      "name": "Schweinekotelett",
+      "name_en": "Pork chop",
+      "short": "Schweinekotelett",
+      "short_en": "Pork chop",
+      "category": "schwein",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 58,
+          "fahrenheit": 136
+        },
+        {
+          "key": "well_done",
+          "celsius": 65,
+          "fahrenheit": 149
+        }
+      ],
+      "default_level": "well_done",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "pork_loin_roast",
+      "name": "Schweinerücken (Lachsbraten)",
+      "name_en": "Pork loin roast",
+      "short": "Schweinerücken",
+      "short_en": "Pork loin roast",
+      "category": "schwein",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 60,
+          "fahrenheit": 140
+        },
+        {
+          "key": "well_done",
+          "celsius": 70,
+          "fahrenheit": 158
+        }
+      ],
+      "default_level": "well_done",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "pork_neck",
+      "name": "Schweinenacken",
+      "name_en": "Pork neck",
+      "short": "Schweinenacken",
+      "short_en": "Pork neck",
+      "category": "schwein",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 70,
+          "fahrenheit": 158
+        },
+        {
+          "key": "well_done",
+          "celsius": 75,
+          "fahrenheit": 167
+        }
+      ],
+      "default_level": "well_done",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "pork_roast",
+      "name": "Schweinebraten",
+      "name_en": "Pork roast",
+      "short": "Schweinebraten",
+      "short_en": "Pork roast",
+      "category": "schwein",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 65,
+          "fahrenheit": 149
+        },
+        {
+          "key": "well_done",
+          "celsius": 70,
+          "fahrenheit": 158
+        }
+      ],
+      "default_level": "well_done",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "crackling_roast",
+      "name": "Krustenbraten",
+      "name_en": "Crackling pork roast",
+      "short": "Krustenbraten",
+      "short_en": "Crackling pork roast",
+      "category": "schwein",
+      "levels": [],
+      "default_level": null,
+      "target": 70,
+      "target_fahrenheit": 158,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "pork_belly",
+      "name": "Schweinebauch",
+      "name_en": "Pork belly",
+      "short": "Schweinebauch",
+      "short_en": "Pork belly",
+      "category": "schwein",
+      "levels": [],
+      "default_level": null,
+      "target": 80,
+      "target_fahrenheit": 176,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "spareribs",
+      "name": "Spareribs",
+      "name_en": "Pork spareribs",
+      "short": "Spareribs",
+      "short_en": "Pork spareribs",
+      "category": "schwein",
+      "levels": [],
+      "default_level": null,
+      "target": 85,
+      "target_fahrenheit": 185,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "pulled_pork",
+      "name": "Pulled Pork (Schulter)",
+      "name_en": "Pulled pork",
+      "short": "Pulled Pork",
+      "short_en": "Pulled pork",
+      "category": "schwein",
+      "levels": [],
+      "default_level": null,
+      "target": 90,
+      "target_fahrenheit": 194,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "kassler",
+      "name": "Kassler",
+      "name_en": "Cured smoked pork loin",
+      "short": "Kassler",
+      "short_en": "Cured smoked pork loin",
+      "category": "schwein",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 55,
+          "fahrenheit": 131
+        },
+        {
+          "key": "well_done",
+          "celsius": 64,
+          "fahrenheit": 147
+        }
+      ],
+      "default_level": "well_done",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "fresh_ham",
+      "name": "Frischer Schinken (roh)",
+      "name_en": "Fresh ham",
+      "short": "Frischer Schinken",
+      "short_en": "Fresh ham",
+      "category": "schwein",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 63,
+          "fahrenheit": 145
+        },
+        {
+          "key": "well_done",
+          "celsius": 71,
+          "fahrenheit": 160
+        }
+      ],
+      "default_level": "well_done",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "precooked_ham",
+      "name": "Schinken, vorgegart (aufwärmen)",
+      "name_en": "Precooked ham (reheat)",
+      "short": "Schinken, vorgegart",
+      "short_en": "Precooked ham",
+      "category": "schwein",
+      "levels": [],
+      "default_level": null,
+      "target": 60,
+      "target_fahrenheit": 140,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "chicken_breast",
+      "name": "Hähnchenbrust",
+      "name_en": "Chicken breast",
+      "short": "Hähnchenbrust",
+      "short_en": "Chicken breast",
+      "category": "gefluegel",
+      "levels": [],
+      "default_level": null,
+      "target": 75,
+      "target_fahrenheit": 167,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "chicken_thigh",
+      "name": "Hähnchenkeule / Unterschenkel / Flügel",
+      "name_en": "Chicken thigh, drumstick, wing",
+      "short": "Hähnchenkeule",
+      "short_en": "Chicken thigh",
+      "category": "gefluegel",
+      "levels": [],
+      "default_level": null,
+      "target": 80,
+      "target_fahrenheit": 176,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "chicken_whole",
+      "name": "Hähnchen, ganz",
+      "name_en": "Whole chicken",
+      "short": "Hähnchen, ganz",
+      "short_en": "Whole chicken",
+      "category": "gefluegel",
+      "levels": [],
+      "default_level": null,
+      "target": 80,
+      "target_fahrenheit": 176,
+      "pre_alarm": 6,
+      "carryover": "bird"
+    },
+    {
+      "key": "turkey_breast",
+      "name": "Putenbrust",
+      "name_en": "Turkey breast",
+      "short": "Putenbrust",
+      "short_en": "Turkey breast",
+      "category": "gefluegel",
+      "levels": [],
+      "default_level": null,
+      "target": 75,
+      "target_fahrenheit": 167,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "turkey_leg",
+      "name": "Putenkeule",
+      "name_en": "Turkey leg",
+      "short": "Putenkeule",
+      "short_en": "Turkey leg",
+      "category": "gefluegel",
+      "levels": [],
+      "default_level": null,
+      "target": 80,
+      "target_fahrenheit": 176,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "turkey_whole",
+      "name": "Pute, ganz",
+      "name_en": "Whole turkey",
+      "short": "Pute, ganz",
+      "short_en": "Whole turkey",
+      "category": "gefluegel",
+      "levels": [],
+      "default_level": null,
+      "target": 80,
+      "target_fahrenheit": 176,
+      "pre_alarm": 6,
+      "carryover": "bird"
+    },
+    {
+      "key": "duck_breast",
+      "name": "Entenbrust",
+      "name_en": "Duck breast",
+      "short": "Entenbrust",
+      "short_en": "Duck breast",
+      "category": "ente",
+      "levels": [
+        {
+          "key": "medium_rare",
+          "celsius": 56,
+          "fahrenheit": 133
+        },
+        {
+          "key": "medium",
+          "celsius": 60,
+          "fahrenheit": 140
+        },
+        {
+          "key": "well_done",
+          "celsius": 70,
+          "fahrenheit": 158
+        }
+      ],
+      "default_level": "medium",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "duck_legs",
+      "name": "Entenkeulen",
+      "name_en": "Duck legs",
+      "short": "Entenkeulen",
+      "short_en": "Duck legs",
+      "category": "ente",
+      "levels": [],
+      "default_level": null,
+      "target": 80,
+      "target_fahrenheit": 176,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "duck_whole",
+      "name": "Ente, ganz",
+      "name_en": "Whole duck",
+      "short": "Ente, ganz",
+      "short_en": "Whole duck",
+      "category": "ente",
+      "levels": [],
+      "default_level": null,
+      "target": 80,
+      "target_fahrenheit": 176,
+      "pre_alarm": 6,
+      "carryover": "bird"
+    },
+    {
+      "key": "goose_breast",
+      "name": "Gänsebrust",
+      "name_en": "Goose breast",
+      "short": "Gänsebrust",
+      "short_en": "Goose breast",
+      "category": "ente",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 58,
+          "fahrenheit": 136
+        },
+        {
+          "key": "well_done",
+          "celsius": 72,
+          "fahrenheit": 162
+        }
+      ],
+      "default_level": "well_done",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "goose_whole",
+      "name": "Gans, ganz",
+      "name_en": "Whole goose",
+      "short": "Gans, ganz",
+      "short_en": "Whole goose",
+      "category": "ente",
+      "levels": [],
+      "default_level": null,
+      "target": 80,
+      "target_fahrenheit": 176,
+      "pre_alarm": 6,
+      "carryover": "bird"
+    },
+    {
+      "key": "lamb_rack",
+      "name": "Lammkarree / -filet / -kotelett",
+      "name_en": "Lamb rack, loin, chops",
+      "short": "Lammkarree",
+      "short_en": "Lamb rack",
+      "category": "lamm",
+      "levels": [
+        {
+          "key": "medium_rare",
+          "celsius": 58,
+          "fahrenheit": 136
+        },
+        {
+          "key": "medium",
+          "celsius": 61,
+          "fahrenheit": 142
+        },
+        {
+          "key": "well_done",
+          "celsius": 65,
+          "fahrenheit": 149
+        }
+      ],
+      "default_level": "medium",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "lamb_leg",
+      "name": "Lammkeule",
+      "name_en": "Leg of lamb",
+      "short": "Lammkeule",
+      "short_en": "Leg of lamb",
+      "category": "lamm",
+      "levels": [
+        {
+          "key": "medium_rare",
+          "celsius": 60,
+          "fahrenheit": 140
+        },
+        {
+          "key": "medium",
+          "celsius": 63,
+          "fahrenheit": 145
+        },
+        {
+          "key": "well_done",
+          "celsius": 68,
+          "fahrenheit": 154
+        }
+      ],
+      "default_level": "medium",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "lamb_shoulder",
+      "name": "Lammschulter",
+      "name_en": "Lamb shoulder",
+      "short": "Lammschulter",
+      "short_en": "Lamb shoulder",
+      "category": "lamm",
+      "levels": [],
+      "default_level": null,
+      "target": 68,
+      "target_fahrenheit": 154,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "venison",
+      "name": "Reh (Rücken, Keule)",
+      "name_en": "Roe deer (saddle, leg)",
+      "short": "Reh",
+      "short_en": "Roe deer",
+      "category": "wild",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 55,
+          "fahrenheit": 131
+        },
+        {
+          "key": "well_done",
+          "celsius": 60,
+          "fahrenheit": 140
+        }
+      ],
+      "default_level": "medium",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "red_deer_saddle",
+      "name": "Hirschrücken",
+      "name_en": "Red deer saddle",
+      "short": "Hirschrücken",
+      "short_en": "Red deer saddle",
+      "category": "wild",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 58,
+          "fahrenheit": 136
+        },
+        {
+          "key": "well_done",
+          "celsius": 63,
+          "fahrenheit": 145
+        }
+      ],
+      "default_level": "medium",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "red_deer_roast",
+      "name": "Hirschbraten",
+      "name_en": "Red deer roast",
+      "short": "Hirschbraten",
+      "short_en": "Red deer roast",
+      "category": "wild",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 60,
+          "fahrenheit": 140
+        },
+        {
+          "key": "well_done",
+          "celsius": 65,
+          "fahrenheit": 149
+        }
+      ],
+      "default_level": "medium",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "wild_boar_saddle",
+      "name": "Wildschweinrücken",
+      "name_en": "Wild boar saddle",
+      "short": "Wildschweinrücken",
+      "short_en": "Wild boar saddle",
+      "category": "wild",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 64,
+          "fahrenheit": 147
+        },
+        {
+          "key": "well_done",
+          "celsius": 67,
+          "fahrenheit": 153
+        }
+      ],
+      "default_level": "well_done",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "wild_boar_roast",
+      "name": "Wildschweinbraten / -keule",
+      "name_en": "Wild boar roast, leg",
+      "short": "Wildschweinbraten",
+      "short_en": "Wild boar roast",
+      "category": "wild",
+      "levels": [],
+      "default_level": null,
+      "target": 75,
+      "target_fahrenheit": 167,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "fish",
+      "name": "Fisch (allgemein)",
+      "name_en": "Fish (general)",
+      "short": "Fisch",
+      "short_en": "Fish",
+      "category": "fisch",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 50,
+          "fahrenheit": 122
+        },
+        {
+          "key": "well_done",
+          "celsius": 60,
+          "fahrenheit": 140
+        }
+      ],
+      "default_level": "medium",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "salmon",
+      "name": "Lachs",
+      "name_en": "Salmon",
+      "short": "Lachs",
+      "short_en": "Salmon",
+      "category": "fisch",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 50,
+          "fahrenheit": 122
+        },
+        {
+          "key": "well_done",
+          "celsius": 60,
+          "fahrenheit": 140
+        }
+      ],
+      "default_level": "medium",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "tuna",
+      "name": "Thunfisch",
+      "name_en": "Tuna",
+      "short": "Thunfisch",
+      "short_en": "Tuna",
+      "category": "fisch",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 54,
+          "fahrenheit": 129
+        },
+        {
+          "key": "well_done",
+          "celsius": 60,
+          "fahrenheit": 140
+        }
+      ],
+      "default_level": "medium",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "pike_perch",
+      "name": "Zander",
+      "name_en": "Pike-perch",
+      "short": "Zander",
+      "short_en": "Pike-perch",
+      "category": "fisch",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 58,
+          "fahrenheit": 136
+        },
+        {
+          "key": "well_done",
+          "celsius": 60,
+          "fahrenheit": 140
+        }
+      ],
+      "default_level": "medium",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "pollock",
+      "name": "Seelachs",
+      "name_en": "Pollock",
+      "short": "Seelachs",
+      "short_en": "Pollock",
+      "category": "fisch",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 55,
+          "fahrenheit": 131
+        },
+        {
+          "key": "well_done",
+          "celsius": 60,
+          "fahrenheit": 140
+        }
+      ],
+      "default_level": "medium",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "sea_bream",
+      "name": "Dorade",
+      "name_en": "Sea bream",
+      "short": "Dorade",
+      "short_en": "Sea bream",
+      "category": "fisch",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 54,
+          "fahrenheit": 129
+        },
+        {
+          "key": "well_done",
+          "celsius": 60,
+          "fahrenheit": 140
+        }
+      ],
+      "default_level": "medium",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "cod",
+      "name": "Kabeljau",
+      "name_en": "Cod",
+      "short": "Kabeljau",
+      "short_en": "Cod",
+      "category": "fisch",
+      "levels": [],
+      "default_level": null,
+      "target": 54,
+      "target_fahrenheit": 129,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "trout",
+      "name": "Forelle",
+      "name_en": "Trout",
+      "short": "Forelle",
+      "short_en": "Trout",
+      "category": "fisch",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 54,
+          "fahrenheit": 129
+        },
+        {
+          "key": "well_done",
+          "celsius": 60,
+          "fahrenheit": 140
+        }
+      ],
+      "default_level": "medium",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "halibut",
+      "name": "Heilbutt",
+      "name_en": "Halibut",
+      "short": "Heilbutt",
+      "short_en": "Halibut",
+      "category": "fisch",
+      "levels": [
+        {
+          "key": "medium",
+          "celsius": 54,
+          "fahrenheit": 129
+        },
+        {
+          "key": "well_done",
+          "celsius": 65,
+          "fahrenheit": 149
+        }
+      ],
+      "default_level": "medium",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "shrimp",
+      "name": "Garnelen",
+      "name_en": "Shrimp",
+      "short": "Garnelen",
+      "short_en": "Shrimp",
+      "category": "fisch",
+      "levels": [],
+      "default_level": null,
+      "target": 57,
+      "target_fahrenheit": 135,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "lobster",
+      "name": "Hummer",
+      "name_en": "Lobster",
+      "short": "Hummer",
+      "short_en": "Lobster",
+      "category": "fisch",
+      "levels": [],
+      "default_level": null,
+      "target": 60,
+      "target_fahrenheit": 140,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "scallops",
+      "name": "Jakobsmuscheln",
+      "name_en": "Scallops",
+      "short": "Jakobsmuscheln",
+      "short_en": "Scallops",
+      "category": "fisch",
+      "levels": [],
+      "default_level": null,
+      "target": 54,
+      "target_fahrenheit": 129,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "burger",
+      "name": "Burger",
+      "name_en": "Burger",
+      "short": "Burger",
+      "short_en": "Burger",
+      "category": "hack",
+      "levels": [
+        {
+          "key": "rare",
+          "celsius": 52,
+          "fahrenheit": 126
+        },
+        {
+          "key": "medium",
+          "celsius": 58,
+          "fahrenheit": 136
+        },
+        {
+          "key": "well_done",
+          "celsius": 68,
+          "fahrenheit": 154
+        }
+      ],
+      "default_level": "well_done",
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "ground_meat",
+      "name": "Hackfleisch",
+      "name_en": "Ground meat",
+      "short": "Hackfleisch",
+      "short_en": "Ground meat",
+      "category": "hack",
+      "levels": [],
+      "default_level": null,
+      "target": 70,
+      "target_fahrenheit": 158,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "meatloaf",
+      "name": "Hackbraten",
+      "name_en": "Meatloaf",
+      "short": "Hackbraten",
+      "short_en": "Meatloaf",
+      "category": "hack",
+      "levels": [],
+      "default_level": null,
+      "target": 70,
+      "target_fahrenheit": 158,
+      "pre_alarm": 7,
+      "carryover": "roast"
+    },
+    {
+      "key": "ground_poultry",
+      "name": "Geflügelhack",
+      "name_en": "Ground poultry",
+      "short": "Geflügelhack",
+      "short_en": "Ground poultry",
+      "category": "hack",
+      "levels": [],
+      "default_level": null,
+      "target": 74,
+      "target_fahrenheit": 165,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "sausage_raw",
+      "name": "Bratwurst (roh)",
+      "name_en": "Raw sausage",
+      "short": "Bratwurst",
+      "short_en": "Raw sausage",
+      "category": "hack",
+      "levels": [],
+      "default_level": null,
+      "target": 70,
+      "target_fahrenheit": 158,
+      "pre_alarm": 3,
+      "carryover": "small"
+    },
+    {
+      "key": "custom",
+      "name": "Eigene",
+      "name_en": "Custom",
+      "short": "Eigene",
+      "short_en": "Custom",
+      "category": "custom",
+      "levels": [],
+      "default_level": null,
+      "target": null,
+      "target_fahrenheit": null,
+      "pre_alarm": 0,
+      "carryover": null
+    }
+  ],
+  "doneness": [
+    {
+      "key": "rare",
+      "name": "rare",
+      "name_en": "rare"
+    },
+    {
+      "key": "medium_rare",
+      "name": "medium rare",
+      "name_en": "medium rare"
+    },
+    {
+      "key": "medium",
+      "name": "medium",
+      "name_en": "medium"
+    },
+    {
+      "key": "well_done",
+      "name": "well done",
+      "name_en": "well done"
+    }
+  ],
+  "custom": "custom",
+  "legacy_foods": [
+    {
+      "key": "ribs",
+      "name": "Rippen",
+      "name_en": "Ribs"
+    },
+    {
+      "key": "shellfish",
+      "name": "Schalentiere",
+      "name_en": "Shellfish"
+    }
+  ],
+  "carryover": {
+    "small": 3,
+    "roast": 7,
+    "bird": 6
+  },
+  "pre_alarm": [
+    0,
+    5,
+    10,
+    20,
+    30
+  ],
+  "pre_alarm_max": 140
+}
